@@ -80,6 +80,7 @@ export type AccountState = {
 export type Capabilities = {
   githubCollection: { available: boolean; level: string; requiredEnv: string[] };
   solanaOnchain: { available: boolean; level: string; requiredEnv: string[]; upgrade?: string };
+  evmOnchain?: { available: boolean; level: string; requiredEnv: string[] };
   marketData: { available: boolean; level: string; requiredEnv: string[] };
   tradingExecution: { available: boolean; level: string; reason?: string; requiredEnv: string[] };
   billing: {

@@ -48,6 +48,31 @@ import { api, type AccountState, type Dossier, type EvidenceRecord } from "@/lib
 import { useApp } from "@/lib/client/store";
 import { isDemoActive } from "@/lib/demo/store";
 import { downloadDemoReport } from "@/lib/demo/export";
+import { CHAIN_REGISTRY, type ChainReference } from "@/lib/chains/registry";
+
+interface ChainAssetAssociation {
+  associationId: string;
+  associationStatus: string;
+  associationCreatedAt: string;
+  associationEvidence: { id: string; provider: string; sourceType: string; verification: string } | null;
+  asset: { id: string; namespace: string; chainReference: string | null; canonicalAddress: string; standard: string; identityStatus: string };
+  latestObservation: {
+    id: string;
+    kind: string;
+    provider: string;
+    sourceIdentifier: string | null;
+    collectedAt: string;
+    observedAt: string;
+    slot: string | null;
+    blockNumber: string | null;
+    payload: unknown;
+    providerLimitations: unknown;
+  } | null;
+}
+
+interface ChainAssetsResponse {
+  items: ChainAssetAssociation[];
+}
 
 /* ─── Copy control ──────────────────────────────────────────────────── */
 
@@ -463,7 +488,7 @@ export function DossierView({ slug }: { slug: string }) {
 
           evidence: () => <EvidenceTab slug={slug} claims={d.claims} />,
 
-          onchain: () => <OnchainTab dossier={d} />,
+          onchain: () => <OnchainTab dossier={d} slug={slug} />,
 
           markets: () => <MarketsTab dossier={d} slug={slug} />,
 
@@ -893,52 +918,163 @@ function EvidenceTab({ slug, claims }: { slug: string; claims: Dossier["claims"]
 
 /* ─── Onchain ───────────────────────────────────────────────────────── */
 
-function OnchainTab({ dossier }: { dossier: Dossier }) {
-  const mint = dossier.tokenAssets[0];
-
-  if (!mint) {
-    return (
-      <EmptyState
-        glyph="token"
-        title="No token associated"
-        description="Associate a Solana mint to read real mint metadata, authorities and supply. Observations record the slot, data sources and provider limitations."
-      />
-    );
-  }
-
-  const observation = dossier.onchainObservations.find((o) => o.kind === "MINT_METADATA");
-
-  if (!observation) {
-    return (
-      <EmptyState
-        glyph="token"
-        title="No mint observation yet"
-        description="The mint observation job has not completed. Use Refresh to re-queue collection."
-      />
-    );
-  }
-
-  const payload = observation.payload as Record<string, unknown>;
-  const mintAuthority = payload.mintAuthority ? String(payload.mintAuthority) : null;
+function ChainAssetsPanel({ slug }: { slug: string }) {
+  const qc = useQueryClient();
+  const [chainReference, setChainReference] = React.useState<ChainReference>("solana:mainnet-beta");
+  const [address, setAddress] = React.useState("");
+  const assets = useQuery({
+    queryKey: ["chain-assets", slug],
+    queryFn: () => api.get<ChainAssetsResponse>(`/api/v1/chain-assets?ventureSlug=${encodeURIComponent(slug)}`),
+  });
+  const addAsset = useMutation({
+    mutationFn: () => api.post<{ collectionState: string }>("/api/v1/chain-assets", { ventureSlug: slug, chainReference, address }),
+    onSuccess: (result) => {
+      setAddress("");
+      toast.success(result.collectionState === "QUEUED" ? "Association recorded; chain collection queued." : "Association recorded.");
+      void qc.invalidateQueries({ queryKey: ["chain-assets", slug] });
+      window.setTimeout(() => void qc.invalidateQueries({ queryKey: ["chain-assets", slug] }), 2500);
+    },
+    onError: (error) => toast.apiError("Could not associate chain asset", error),
+  });
+  const chainOptions = Object.values(CHAIN_REGISTRY).map((chain) => ({ value: chain.reference, label: chain.label }));
 
   return (
-    <TokenCard
-      structure={{
-        mint: String(payload.mint ?? mint.mint),
-        symbol: mint.symbol,
-        name: mint.name,
-        decimals: payload.decimals === undefined ? null : Number(payload.decimals),
-        supply: payload.supply ? String(payload.supply) : null,
-        program: payload.program ? String(payload.program) : null,
-        mintAuthority,
-        association: mint.association,
-        slot: observation.slot,
-        observedAt: observation.observationTime,
-        providerLimitations: observation.providerLimitations,
-      }}
-      market={null}
-      priceHistory={[]}
-    />
+    <SectionShell title="Chain-qualified assets" glyph="token" aside={<span className="fs-data text-2xs text-ink-faint">address + network identity</span>}>
+      <div className="flex flex-col gap-4">
+        <form
+          className="grid gap-3 rounded-lg border border-[var(--fs-border)] bg-surface-2 p-3 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
+          aria-label="Associate a chain asset with this venture"
+          onSubmit={(event) => { event.preventDefault(); addAsset.mutate(); }}
+        >
+          <Field id="chain-asset-network" label="Network">
+            {(props) => <Select {...props} options={chainOptions} value={chainReference} onValueChange={(value) => setChainReference(value as ChainReference)} />}
+          </Field>
+          <Field id="chain-asset-address" label="Token / contract address" hint="The association is recorded as a claim until supporting evidence is reviewed." required>
+            {(props) => <Input {...props} mono value={address} onChange={(event) => setAddress(event.target.value)} maxLength={64} placeholder="Enter address for the selected network" />}
+          </Field>
+          <Button type="submit" size="sm" disabled={!address.trim()} loading={addAsset.isPending} loadingLabel="Recording">
+            Associate asset
+          </Button>
+        </form>
+
+        {assets.isLoading && <LoadingState rows={2} label="Chain assets" />}
+        {assets.isError && <ErrorState title="Chain assets unavailable" message={(assets.error as Error).message} onRetry={() => assets.refetch()} />}
+        {assets.data && assets.data.items.length === 0 && (
+          <EmptyState compact glyph="token" title="No chain-qualified assets" description="Add a token or contract address with its network. Chain metadata does not prove venture ownership or endorsement." />
+        )}
+        {assets.data && assets.data.items.length > 0 && (
+          <ul className="flex flex-col gap-3">
+            {assets.data.items.map((item) => {
+              const network = item.asset.chainReference ? CHAIN_REGISTRY[item.asset.chainReference as ChainReference] : null;
+              const payload = item.latestObservation?.payload && typeof item.latestObservation.payload === "object"
+                ? item.latestObservation.payload as Record<string, unknown>
+                : null;
+              const name = typeof payload?.name === "string" ? payload.name : null;
+              const symbol = typeof payload?.symbol === "string" ? payload.symbol : null;
+              const fieldStatus = payload?.fieldStatus && typeof payload.fieldStatus === "object"
+                ? payload.fieldStatus as Record<string, string>
+                : null;
+              const metadataFields = [
+                { key: "name", label: "Name", value: payload?.name },
+                { key: "symbol", label: "Symbol", value: payload?.symbol },
+                { key: "decimals", label: "Decimals", value: payload?.decimals },
+                { key: "totalSupply", label: "Total supply (raw)", value: payload?.totalSupply ?? payload?.supply },
+                { key: "program", label: "Token program", value: payload?.program },
+                { key: "mintAuthority", label: "Mint authority", value: payload?.mintAuthority },
+                { key: "freezeAuthority", label: "Freeze authority", value: payload?.freezeAuthority },
+              ].filter((field) => field.value !== undefined || fieldStatus?.[field.key]);
+              const limitations = Array.isArray(item.latestObservation?.providerLimitations)
+                ? item.latestObservation.providerLimitations.filter((value): value is string => typeof value === "string")
+                : Array.isArray(payload?.limitations) ? payload.limitations.filter((value): value is string => typeof value === "string") : [];
+              return (
+                <li key={item.associationId}>
+                  <Card className="p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-ink">{name ?? symbol ?? "Chain asset"}</span>
+                          <Badge tone={item.associationStatus === "SOURCE_CONFIRMED" ? "success" : item.associationStatus === "DISPUTED" ? "danger" : "warning"}>
+                            {item.associationStatus.replaceAll("_", " ")}
+                          </Badge>
+                          <Badge tone={item.asset.identityStatus === "QUALIFIED" ? "info" : "warning"}>
+                            {item.asset.identityStatus.replaceAll("_", " ")}
+                          </Badge>
+                        </div>
+                        <p className="fs-data mt-1 text-2xs text-ink-muted">{network?.label ?? "Legacy network unknown"} · {item.asset.standard}</p>
+                      </div>
+                      <CopyButton value={item.asset.canonicalAddress} label="chain asset address" />
+                    </div>
+                    <code className="fs-data mt-2 block break-all text-2xs text-ink-faint">{item.asset.canonicalAddress}</code>
+                    {item.latestObservation ? (
+                      <div className="mt-3 border-t border-[var(--fs-border)] pt-3">
+                        <div className="flex flex-wrap justify-between gap-2 text-2xs text-ink-muted">
+                          <span>{item.latestObservation.provider} · observed {timeAgo(item.latestObservation.observedAt)}</span>
+                          <span className="fs-data">{item.latestObservation.blockNumber ? `Block ${item.latestObservation.blockNumber}` : item.latestObservation.slot ? `Slot ${item.latestObservation.slot}` : "Height unavailable"}</span>
+                        </div>
+                        {metadataFields.length > 0 && (
+                          <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                            {metadataFields.map((field) => (
+                              <div key={field.key}>
+                                <span className="fs-label">{field.label}</span>
+                                <p className="fs-data break-all text-ink">
+                                  {field.value === null && (field.key === "mintAuthority" || field.key === "freezeAuthority")
+                                    ? "None / revoked"
+                                    : field.value === null || field.value === undefined
+                                      ? `Unavailable · ${fieldStatus?.[field.key] ?? "UNKNOWN"}`
+                                      : String(field.value)}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <p className="fs-data mt-2 text-2xs text-ink-faint">Source observation: {item.latestObservation.sourceIdentifier ?? "provider record"} · collected {timeAgo(item.latestObservation.collectedAt)}</p>
+                        {limitations.length > 0 && <ul className="mt-2 list-disc pl-4 text-2xs leading-relaxed text-ink-faint">{limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}</ul>}
+                      </div>
+                    ) : (
+                      <p className="mt-3 rounded-md border border-dashed border-[var(--fs-border)] p-2 text-2xs text-ink-muted">No chain observation has been collected. The address association remains a claim.</p>
+                    )}
+                    {item.associationEvidence && <p className="fs-data mt-2 text-2xs text-ink-faint">Association source: {item.associationEvidence.provider} · {item.associationEvidence.verification}</p>}
+                  </Card>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </SectionShell>
+  );
+}
+
+function OnchainTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
+  const mint = dossier.tokenAssets[0];
+  const observation = mint ? dossier.onchainObservations.find((item) => item.kind === "MINT_METADATA") : null;
+  const payload = observation?.payload as Record<string, unknown> | undefined;
+  const mintAuthority = payload?.mintAuthority ? String(payload.mintAuthority) : null;
+  return (
+    <div className="flex flex-col gap-5">
+      <ChainAssetsPanel slug={slug} />
+      {mint && observation && payload ? (
+        <TokenCard
+          structure={{
+            mint: String(payload.mint ?? mint.mint),
+            symbol: mint.symbol,
+            name: mint.name,
+            decimals: payload.decimals === undefined ? null : Number(payload.decimals),
+            supply: payload.supply ? String(payload.supply) : null,
+            program: payload.program ? String(payload.program) : null,
+            mintAuthority,
+            association: mint.association,
+            slot: observation.slot,
+            observedAt: observation.observationTime,
+            providerLimitations: observation.providerLimitations,
+          }}
+          market={null}
+          priceHistory={[]}
+        />
+      ) : mint ? (
+        <EmptyState compact glyph="token" title="No legacy mint observation yet" description="The legacy Solana collector has not returned an observation. Its cluster is unknown until it is explicitly associated through the chain-qualified form above." />
+      ) : null}
+    </div>
   );
 }
 

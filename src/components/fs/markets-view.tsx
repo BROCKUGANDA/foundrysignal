@@ -22,6 +22,7 @@ import {
   Input,
   LoadingState,
   SectionShell,
+  Select,
   Table,
   TableBody,
   TableCell,
@@ -37,7 +38,15 @@ import {
   type MarketSnapshot,
 } from "@/components/fs";
 import { api, type Capabilities } from "@/lib/client/api";
-import { useWalletAvailability, connectWallet } from "@/lib/client/wallet";
+import {
+  useWalletAvailability,
+  connectWalletAccounts,
+  disconnectWallet,
+  subscribeWalletAccountChanges,
+  type WalletAccountLike,
+} from "@/lib/client/wallet";
+import type { Wallet } from "@wallet-standard/base";
+import { SUPPORTED_EVM_NETWORKS, useEvmWalletConnection } from "@/lib/client/evm-wallet";
 
 interface MarketAsset {
   mint: string;
@@ -49,6 +58,21 @@ interface MarketAsset {
   supply: string | null;
   latestSnapshot: { priceUsd: number | null; liquidityUsd: number | null; asOf: string; provider: string } | null;
   live: { priceUsd: number | null; liquidityUsd: number | null; asOf: string | null } | null;
+}
+
+interface EvmTokenRead {
+  address: string;
+  chainId: number;
+  symbol: string | null;
+  name: string | null;
+  decimals: number | null;
+  totalSupply: string | null;
+  contractStatus?: "DEPLOYED" | "NOT_DEPLOYED";
+  providerId?: string;
+  blockNumber?: string | null;
+  observedAt?: string;
+  fieldStatus?: Record<string, "AVAILABLE" | "CALL_FAILED" | "INVALID_RESPONSE" | "NOT_APPLICABLE">;
+  limitations?: string[];
 }
 
 interface GateView {
@@ -447,20 +471,68 @@ function OrderIntents({ intents }: { intents: UseQueryResult<IntentsResponse> })
 
 function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readiness?: TradingReadiness }) {
   const { wallets, checked } = useWalletAvailability();
-  const [announced, setAnnounced] = useState(false);
-  const [connected, setConnected] = useState<string | null>(null);
+  const [connected, setConnected] = useState<{ wallet: Wallet; accounts: readonly WalletAccountLike[]; selectedAddress: string | null } | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+
   async function handleConnect(w: (typeof wallets)[number]) {
+    setConnectionError(null);
+    if (!w.chains.includes("solana:mainnet")) {
+      setConnectionError("This wallet does not advertise Solana Mainnet support.");
+      return;
+    }
     setConnecting(w.name);
     try {
-      const address = await connectWallet(w);
-      setConnected(address);
-    } catch {
-      /* wallet connect failed; leave state unchanged */
+      const accounts = (await connectWalletAccounts(w)).filter((account) => account.chains?.includes("solana:mainnet"));
+      if (accounts.length === 0) throw new Error("Wallet returned no account for Solana Mainnet.");
+      setConnected({ wallet: w, accounts, selectedAddress: accounts.length === 1 ? accounts[0].address : null });
+    } catch (error) {
+      setConnectionError(error instanceof Error ? error.message : "Wallet connection failed.");
     } finally {
       setConnecting(null);
     }
   }
+
+  async function handleDisconnect() {
+    const current = connected;
+    setConnected(null);
+    setConnectionError(null);
+    if (!current) return;
+    try {
+      const disconnected = await disconnectWallet(current.wallet);
+      if (!disconnected) setConnectionError("The wallet has no standard disconnect action; this app cleared its local connection.");
+    } catch (error) {
+      setConnectionError(error instanceof Error ? error.message : "Wallet disconnect failed.");
+    }
+  }
+
+  React.useEffect(() => {
+    if (!connected || !checked || wallets.includes(connected.wallet)) return;
+    setConnected(null);
+    setConnectionError("The connected wallet was removed from the browser registry.");
+  }, [checked, connected, wallets]);
+
+  React.useEffect(() => {
+    if (!connected) return;
+    const currentWallet = connected.wallet;
+    const unsubscribe = subscribeWalletAccountChanges(currentWallet, (change) => {
+      if (change.accounts === undefined) return;
+      const accounts = change.accounts.filter((account) => account.chains?.includes("solana:mainnet"));
+      if (accounts.length === 0) {
+        setConnected((current) => current?.wallet === currentWallet ? null : current);
+        return;
+      }
+      setConnected((current) => {
+        if (!current || current.wallet !== currentWallet) return current;
+        const selectedAddress = current.selectedAddress && accounts.some((account) => account.address === current.selectedAddress)
+          ? current.selectedAddress
+          : accounts.length === 1 ? accounts[0].address : null;
+        return { ...current, accounts, selectedAddress };
+      });
+    });
+    return unsubscribe ?? undefined;
+  }, [connected]);
+
   const enabled = Boolean(readiness?.executionAllowed || caps?.tradingExecution.available);
 
   return (
@@ -474,11 +546,10 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
             <Glyph name="onchain" size={20} />
           </span>
           <div>
-            <CardTitle className="text-sm">Wallet connection (Wallet Standard)</CardTitle>
+            <CardTitle className="text-sm">Wallet connections</CardTitle>
             <p className="mt-1 max-w-xl text-xs leading-relaxed text-ink-muted">
-              Wallet detection runs against the browser&apos;s Wallet Standard registry via{" "}
-              <span className="fs-data">@wallet-standard/app</span>. Signing always happens inside your own wallet — the platform
-              never requests seed phrases and holds no signing material (execution is gated, so nothing to hold).
+              Solana Wallet Standard and EIP-1193 providers are detected in your browser. Connection reveals only the address and
+              network; it is not FoundrySignal authentication. The platform never requests seed phrases or holds signing material.
             </p>
           </div>
         </div>
@@ -486,7 +557,7 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
           {enabled ? "EXECUTION ENABLED" : "EXECUTION GATED"}
         </Badge>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-4">
         {!checked && <p className="fs-data text-xs text-ink-muted">Scanning for Wallet Standard providers…</p>}
 
         {checked && wallets.length === 0 && (
@@ -496,13 +567,30 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
           />
         )}
 
-        {checked && wallets.length > 0 && (
+        {checked && connected && (
+          <div className="flex flex-col gap-2 rounded-md border border-[var(--fs-border)] bg-surface-2 p-3" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Badge tone="success" dot>{connected.wallet.name} connected · Solana Mainnet</Badge>
+              <Button size="sm" variant="outline" onClick={() => void handleDisconnect()}>Disconnect</Button>
+            </div>
+            {connected.accounts.length > 1 && (
+              <Field id="markets-solana-account" label="Authorized account">
+                {(props) => <Select {...props} options={connected.accounts.map((account) => ({ value: account.address, label: shortHash(account.address) }))} value={connected.selectedAddress ?? ""} onValueChange={(selectedAddress) => setConnected((current) => current ? { ...current, selectedAddress } : current)} mono />}
+              </Field>
+            )}
+            {connected.selectedAddress ? (
+              <code className="fs-data break-all text-2xs text-ink">{connected.selectedAddress}</code>
+            ) : <p className="text-2xs text-[var(--fs-warning-fg)]" role="status">Select an authorized account before continuing.</p>}
+          </div>
+        )}
+
+        {checked && !connected && wallets.length > 0 && (
           <div className="flex flex-col gap-2">
             <ul className="flex flex-wrap gap-2" aria-label="Detected wallets">
               {wallets.map((w) => (
                 <li key={w.name}>
                   <Badge tone="success" dot>{w.name} detected</Badge>
-                  <button type="button" onClick={() => handleConnect(w)} disabled={connecting === w.name} className="fs-data text-xs underline">
+                  <button type="button" onClick={() => void handleConnect(w)} disabled={connecting === w.name || !w.chains.includes("solana:mainnet")} className="fs-data text-xs underline">
                     {connecting === w.name ? "Connecting…" : connected ? "Connected" : "Connect"}
                   </button>
                 </li>
@@ -514,7 +602,159 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
             </p>
           </div>
         )}
+        {connectionError && <p className="text-2xs text-[var(--fs-danger-fg)]" role="alert">{connectionError}</p>}
+        <EvmWalletPanel />
       </CardContent>
     </Card>
+  );
+}
+
+function EvmWalletPanel() {
+  const evm = useEvmWalletConnection();
+  const connection = evm.connection;
+  const [lookupAddress, setLookupAddress] = useState("");
+  const [lookupChain, setLookupChain] = useState("eip155:1");
+  const tokenRead = useMutation({
+    mutationFn: () => api.get<EvmTokenRead>(
+      `/api/v1/markets/evm-token-info?chainReference=${encodeURIComponent(lookupChain)}&address=${encodeURIComponent(lookupAddress.trim())}`,
+    ),
+    onError: (error) => toast.apiError("EVM token read unavailable", error),
+  });
+
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-[var(--fs-border)] bg-surface-2 p-3" aria-labelledby="fs-evm-wallet-heading">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="fs-evm-wallet-heading" className="text-xs font-semibold text-ink">Ethereum · EIP-1193</h3>
+        <div className="flex items-center gap-2">
+          <Badge tone={connection ? connection.network ? "success" : "warning" : "neutral"} dot>
+            {connection ? connection.network ? "CONNECTED" : "UNSUPPORTED NETWORK" : "DISCONNECTED"}
+          </Badge>
+          <Button size="sm" variant="ghost" onClick={evm.refreshDiscovery}>Refresh providers</Button>
+        </div>
+      </div>
+
+      {!connection && !evm.discoveryChecked && <LoadingState rows={1} label="Discovering EVM wallets" />}
+      {!connection && evm.discoveryChecked && evm.wallets.length === 0 && (
+        <DegradedState
+          provider="EIP-6963 / EIP-1193"
+          message="No EVM wallet provider was detected. Solana and non-wallet research remain available."
+        />
+      )}
+
+      {connection ? (
+        <div className="flex flex-col gap-3" aria-live="polite">
+          <div className="rounded-md border border-[var(--fs-border)] bg-bg px-3 py-2">
+            <div className="text-2xs text-ink-muted">{connection.wallet.name}{connection.wallet.rdns ? ` · ${connection.wallet.rdns}` : ""}</div>
+            <div className="fs-data mt-1 text-2xs text-ink-faint">
+              {connection.network?.label ?? `Unsupported chain (${connection.rawChainId})`}
+            </div>
+          </div>
+          {connection.accounts.length > 1 && (
+            <Field id="fs-evm-account" label="Authorized account">
+              {(props) => (
+                <select
+                  {...props}
+                  value={connection.selectedAddress ?? ""}
+                  onChange={(event) => evm.selectAccount(event.target.value)}
+                  className="w-full rounded-md border border-[var(--fs-border)] bg-bg px-3 py-2 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus)]"
+                >
+                  <option value="" disabled>Select an account</option>
+                  {connection.accounts.map((address) => <option key={address} value={address}>{shortHash(address)}</option>)}
+                </select>
+              )}
+            </Field>
+          )}
+          {connection.selectedAddress ? (
+            <div className="rounded-md border border-[var(--fs-border)] bg-bg px-3 py-2">
+              <div className="fs-label">Selected account</div>
+              <code className="fs-data mt-1 block break-all text-2xs text-ink">{connection.selectedAddress}</code>
+            </div>
+          ) : (
+            <p className="rounded-md border border-[var(--fs-warning-border)] bg-[var(--fs-warning-bg)] px-3 py-2 text-2xs text-[var(--fs-warning-fg)]" role="status">
+              Select an authorized account before using account-specific research features.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {SUPPORTED_EVM_NETWORKS.filter((network) => network.reference !== connection.network?.reference).map((network) => (
+              <Button key={network.reference} size="sm" variant="outline" onClick={() => void evm.switchNetwork(network)}>
+                Switch to {network.label}
+              </Button>
+            ))}
+            <Button size="sm" variant="ghost" onClick={evm.disconnect}>Disconnect this app</Button>
+          </div>
+        </div>
+      ) : evm.wallets.length > 0 ? (
+        <div className="flex flex-wrap gap-2" aria-live="polite">
+          {evm.wallets.map((wallet) => (
+            <Button
+              key={wallet.id}
+              size="sm"
+              variant="outline"
+              loading={evm.connectingWalletId === wallet.id}
+              loadingLabel="Connecting"
+              onClick={() => void evm.connect(wallet)}
+            >
+              Connect {wallet.name}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+
+      {evm.error && <p className="text-2xs text-[var(--fs-danger-fg)]" role="alert">{evm.error}</p>}
+      <p className="text-2xs leading-relaxed text-ink-faint">No EVM transaction, contract write, or wallet-signature request is made by this connection panel.</p>
+
+      <div className="border-t border-[var(--fs-border)] pt-3">
+        <h4 className="text-xs font-semibold text-ink">Read ERC-20 metadata</h4>
+        <p className="mt-1 text-2xs text-ink-muted">Read-only RPC call for a token contract on an allowlisted network; connection is not required.</p>
+        <form
+          className="mt-3 grid gap-2 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
+          aria-label="Read EVM token metadata"
+          onSubmit={(event) => { event.preventDefault(); tokenRead.mutate(); }}
+        >
+          <Field id="evm-token-chain" label="EVM network">
+            {(props) => (
+              <select
+                {...props}
+                value={lookupChain}
+                onChange={(event) => setLookupChain(event.target.value)}
+                className="w-full rounded-md border border-[var(--fs-border)] bg-bg px-3 py-2 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus)]"
+              >
+                {SUPPORTED_EVM_NETWORKS.map((network) => <option key={network.reference} value={network.reference}>{network.label}</option>)}
+              </select>
+            )}
+          </Field>
+          <Field id="evm-token-address" label="Token contract address">
+            {(props) => <Input {...props} mono value={lookupAddress} onChange={(event) => setLookupAddress(event.target.value)} placeholder="0x…" maxLength={42} />}
+          </Field>
+          <Button type="submit" size="sm" disabled={lookupAddress.length !== 42} loading={tokenRead.isPending} loadingLabel="Reading">
+            Read contract
+          </Button>
+        </form>
+        {tokenRead.data && (
+          <div className="mt-3 rounded-md border border-[var(--fs-border)] bg-bg p-3" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Badge tone={tokenRead.data.contractStatus === "DEPLOYED" ? "info" : "warning"}>
+                {tokenRead.data.contractStatus ?? "UNKNOWN CONTRACT"}
+              </Badge>
+              <span className="fs-data text-2xs text-ink-faint">{tokenRead.data.providerId} · block {tokenRead.data.blockNumber ?? "unavailable"}</span>
+            </div>
+            <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+              {(["name", "symbol", "decimals", "totalSupply"] as const).map((field) => (
+                <div key={field}>
+                  <dt className="fs-label">{field === "totalSupply" ? "Total supply (raw)" : field}</dt>
+                  <dd className="fs-data mt-0.5 break-all text-ink">
+                    {tokenRead.data[field] ?? `Unavailable · ${tokenRead.data.fieldStatus?.[field] ?? "UNKNOWN"}`}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p className="fs-data mt-2 text-2xs text-ink-faint">Observed {tokenRead.data.observedAt ? new Date(tokenRead.data.observedAt).toLocaleString() : "time unavailable"}</p>
+            <ul className="mt-2 list-disc pl-4 text-2xs leading-relaxed text-ink-faint">
+              {(tokenRead.data.limitations ?? ["Read-only ERC-20 interface data does not verify project association or safety."]).map((limitation) => <li key={limitation}>{limitation}</li>)}
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

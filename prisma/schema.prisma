@@ -339,6 +339,7 @@ model Venture {
   repositories    Repository[]
   products        ProductRecord[]
   tokenAssets     TokenAsset[]
+  chainAssetLinks VentureChainAsset[]
   walletAssoc     WalletAssociation[]
   claims          Claim[]
   evidence        EvidenceSource[]
@@ -587,6 +588,8 @@ model EvidenceSource {
   reviewRef     String?
   snapshots     EvidenceSnapshot[]
   claimLinks    ClaimEvidenceLink[]
+  chainAssetObservations ChainAssetObservation[]
+  ventureChainAssetEvidence VentureChainAsset[] @relation("VentureChainAssetEvidence")
   venture       Venture? @relation(fields: [ventureId], references: [id])
 
   @@index([entityType, entityId])
@@ -707,6 +710,71 @@ model TokenAsset {
 
   observations OnchainObservation[]
   marketSnapshots MarketSnapshot[]
+  legacyChainAsset ChainAsset?
+}
+
+model ChainAsset {
+  id                 String   @id @default(cuid())
+  namespace          String
+  chainReference     String?
+  canonicalAddress   String
+  standard           String   @default("UNKNOWN")
+  identityStatus     String   @default("QUALIFIED") // QUALIFIED | LEGACY_UNQUALIFIED
+  legacyTokenAssetId String?  @unique
+  createdAt          DateTime @default(now())
+
+  legacyTokenAsset         TokenAsset?              @relation(fields: [legacyTokenAssetId], references: [id], onDelete: SetNull)
+  associations             VentureChainAsset[]
+  observations             ChainAssetObservation[]
+  legacyOnchainObservations OnchainObservation[]
+  legacyMarketSnapshots    MarketSnapshot[]
+
+  @@unique([namespace, chainReference, canonicalAddress])
+  @@index([namespace, chainReference])
+}
+
+model VentureChainAsset {
+  id                    String   @id @default(cuid())
+  ventureId             String
+  chainAssetId          String
+  associationStatus     String   @default("CLAIMED") // CLAIMED | SOURCE_CONFIRMED | DISPUTED | UNKNOWN | LEGACY_UNQUALIFIED
+  associationEvidenceId String?  @unique
+  activeKey             String?  @unique
+  createdAt             DateTime @default(now())
+  endedAt               DateTime?
+
+  venture            Venture        @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  chainAsset         ChainAsset     @relation(fields: [chainAssetId], references: [id], onDelete: Cascade)
+  associationEvidence EvidenceSource? @relation("VentureChainAssetEvidence", fields: [associationEvidenceId], references: [id], onDelete: SetNull)
+
+  @@index([ventureId, chainAssetId, endedAt])
+  @@index([ventureId, associationStatus])
+  @@index([chainAssetId, createdAt])
+}
+
+model ChainAssetObservation {
+  id                  String   @id @default(cuid())
+  observationKey      String   @unique
+  chainAssetId        String
+  evidenceSourceId    String?  @unique
+  kind                String
+  provider            String
+  sourceIdentifier    String?
+  adapterVersion      String
+  schemaVersion       String
+  payloadJson         String
+  slot                BigInt?
+  blockNumber         BigInt?
+  blockHash           String?
+  collectedAt         DateTime @default(now())
+  observedAt          DateTime @default(now())
+  providerLimitations String?
+
+  chainAsset    ChainAsset      @relation(fields: [chainAssetId], references: [id], onDelete: Cascade)
+  evidenceSource EvidenceSource? @relation(fields: [evidenceSourceId], references: [id], onDelete: SetNull)
+
+  @@index([chainAssetId, observedAt])
+  @@index([provider, collectedAt])
 }
 
 model WalletAssociation {
@@ -726,6 +794,7 @@ model OnchainObservation {
   id            String   @id @default(cuid())
   ventureId     String
   tokenAssetId  String?
+  chainAssetId  String?
   kind          String // MINT_METADATA | AUTHORITY | SUPPLY | LARGEST_ACCOUNTS | PROGRAM_ACTIVITY
   payload       String // JSON
   slot          BigInt?
@@ -734,15 +803,18 @@ model OnchainObservation {
   providerLimitations String?
   venture       Venture    @relation(fields: [ventureId], references: [id], onDelete: Cascade)
   tokenAsset    TokenAsset? @relation(fields: [tokenAssetId], references: [id])
+  chainAsset    ChainAsset? @relation(fields: [chainAssetId], references: [id], onDelete: SetNull)
 
   @@index([ventureId, observationTime])
   @@index([tokenAssetId])
+  @@index([chainAssetId])
 }
 
 model MarketSnapshot {
   id           String   @id @default(cuid())
   ventureId    String
   tokenAssetId String?
+  chainAssetId String?
   priceUsd     Float?
   liquidityUsd Float?
   volume24hUsd Float?
@@ -751,6 +823,7 @@ model MarketSnapshot {
   asOf         DateTime @default(now())
   venture      Venture    @relation(fields: [ventureId], references: [id], onDelete: Cascade)
   tokenAsset   TokenAsset? @relation(fields: [tokenAssetId], references: [id])
+  chainAsset   ChainAsset? @relation(fields: [chainAssetId], references: [id], onDelete: SetNull)
 
   @@index([ventureId, asOf])
 }

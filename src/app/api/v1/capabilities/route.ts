@@ -5,6 +5,8 @@ import { isAiConfigured } from "@/lib/providers/ai";
 import { ssoConfigured } from "@/lib/auth/sso";
 import { db } from "@/lib/db";
 import { resolveSession } from "@/lib/auth/session";
+import { EvmAdapter } from "@/lib/providers/evm";
+import { mainnet, sepolia } from "viem/chains";
 
 /** Capability registry — explicit feature-availability flags (Execution Rule 12). */
 export const GET = handler(async ({ requestId }) => {
@@ -20,6 +22,8 @@ export const GET = handler(async ({ requestId }) => {
   // hardcoded constant: all review gates APPROVED + kill switch CLEAR +
   // TRADING_ENABLED=true. Until then it reports GATED with the real reason.
   const trading = await getTradingReadiness();
+  const evmMainnet = new EvmAdapter({ chain: mainnet });
+  const evmSepolia = new EvmAdapter({ chain: sepolia });
   const capabilities = {
     githubCollection: {
       available: !!process.env.GITHUB_TOKEN,
@@ -27,6 +31,14 @@ export const GET = handler(async ({ requestId }) => {
       requiredEnv: process.env.GITHUB_TOKEN ? [] : ["GITHUB_TOKEN"],
     },
     solanaOnchain: { available: true, level: "PUBLIC_RPC", requiredEnv: [], upgrade: "SOLANA_RPC_URL / HELIUS_API_KEY" },
+    evmOnchain: {
+      available: evmMainnet.isConfigured || evmSepolia.isConfigured,
+      level: evmMainnet.isConfigured || evmSepolia.isConfigured ? "CONFIGURED_CHAIN_RPC" : "NOT_CONFIGURED",
+      requiredEnv: [
+        ...(!evmMainnet.isConfigured ? ["EVM_RPC_URL"] : []),
+        ...(!evmSepolia.isConfigured ? ["EVM_SEPOLIA_RPC_URL"] : []),
+      ],
+    },
     marketData: { available: true, level: "JUPITER_LITE", requiredEnv: [] },
     tradingExecution: {
       available: trading.executionAllowed,
@@ -121,6 +133,7 @@ export const GET = handler(async ({ requestId }) => {
           billing: { available: capabilities.billing.available },
           githubCollection: { available: capabilities.githubCollection.available },
           solanaOnchain: { available: capabilities.solanaOnchain.available },
+          evmOnchain: { available: capabilities.evmOnchain.available },
           marketData: { available: capabilities.marketData.available },
           email: { available: capabilities.email.available },
           oauth: { available: capabilities.oauth.available, providers: capabilities.oauth.providers },

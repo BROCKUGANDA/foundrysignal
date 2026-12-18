@@ -1,5 +1,6 @@
 import { registerJob } from "@/lib/jobs/queue";
 import { executeResearchRun } from "@/lib/domain/research/engine";
+import { collectChainAsset } from "@/lib/domain/chain-assets/collector";
 import { db } from "@/lib/db";
 
 // Research generation worker — user-triggered, bounded retries (2), long timeout.
@@ -7,6 +8,19 @@ registerJob("research_run", async (ctx) => {
   const { runId } = ctx.payload as { runId: string };
   ctx.log("executing research run", { runId });
   await executeResearchRun(runId);
+});
+
+registerJob("collect_chain_asset", async (ctx) => {
+  const { chainAssetId } = ctx.payload as { chainAssetId?: unknown };
+  if (typeof chainAssetId !== "string" || chainAssetId.length === 0) {
+    throw new Error("Invalid collect_chain_asset payload");
+  }
+  ctx.log("collecting qualified chain asset observation", { chainAssetId });
+  const result = await collectChainAsset(chainAssetId);
+  ctx.log(result.duplicate ? "chain asset observation already recorded" : "chain asset observation recorded", {
+    chainAssetId,
+    observationId: result.observationId,
+  });
 });
 
 // Alert evaluation worker — event-driven over recent deltas.

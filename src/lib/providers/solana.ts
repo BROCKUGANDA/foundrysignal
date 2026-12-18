@@ -41,6 +41,12 @@ const FALLBACK_RPC = "https://api.mainnet-beta.solana.com";
 export const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
+export function tokenProgramForOwner(ownerProgram: string): MintInfo["program"] {
+  if (ownerProgram === TOKEN_2022_PROGRAM) return "TOKEN_2022";
+  if (ownerProgram === SPL_TOKEN_PROGRAM) return "SPL_TOKEN";
+  throw new ProviderError("PERMANENT", "Mint account is owned by an unsupported token program", false);
+}
+
 // Token-2022 mint extension ids (TLV type) we decode and flag. Values from the
 // ExtensionType enum at https://solana.com/developers/docs/tokens/extensions.
 const MINT_EXTENSIONS: Record<number, string> = {
@@ -179,12 +185,7 @@ export class SolanaAdapter {
       throw new ProviderError("PERMANENT", "Account does not exist", false);
     }
     const ownerProgram = String(value.owner);
-    const program: MintInfo["program"] =
-      ownerProgram === TOKEN_2022_PROGRAM
-        ? "TOKEN_2022"
-        : ownerProgram === SPL_TOKEN_PROGRAM
-          ? "SPL_TOKEN"
-          : "SPL_TOKEN";
+    const program = tokenProgramForOwner(ownerProgram);
 
     // base64 payload from kit: { data: [base64, 'base64'] }
     const dataField = value.data as unknown;

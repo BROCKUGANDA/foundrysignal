@@ -47,12 +47,9 @@ export function useWalletAvailability(): WalletAvailability {
 // Real wallet connection + signing via Wallet Standard features.
 // Returns the connected account address; throws if the wallet lacks the feature.
 export async function connectWallet(wallet: Wallet): Promise<string> {
-  const feature = (wallet.features as Record<string, { connect: (input?: { silent?: boolean }) => Promise<{ accounts: Array<{ address: string }> }> }>)["standard:connect"];
-  if (!feature) throw new Error("Wallet does not support standard:connect");
-  const result = await feature.connect();
-  const account = result.accounts?.[0];
-  if (!account?.address) throw new Error("Wallet returned no account");
-  return account.address;
+  const accounts = await connectWalletAccounts(wallet);
+  if (accounts.length !== 1) throw new Error("Wallet returned multiple accounts; select an account before continuing.");
+  return accounts[0].address;
 }
 
 interface SignTransactionFeature {
@@ -89,10 +86,51 @@ export function hasSignFeature(wallet: Wallet): boolean {
 export interface WalletAccountLike {
   address: string;
   publicKey?: Uint8Array;
+  chains?: readonly string[];
+  features?: readonly string[];
 }
 
 interface ConnectFeature {
   connect: (input?: { silent?: boolean }) => Promise<{ accounts: readonly WalletAccountLike[] }>;
+}
+
+interface DisconnectFeature {
+  disconnect: () => Promise<void>;
+}
+
+interface StandardWalletChange {
+  accounts?: readonly WalletAccountLike[];
+  chains?: readonly string[];
+  features?: Record<string, unknown>;
+}
+
+interface StandardEventsFeature {
+  on: (event: "change", listener: (change: StandardWalletChange) => void) => () => void;
+}
+
+export async function connectWalletAccounts(wallet: Wallet): Promise<readonly WalletAccountLike[]> {
+  const feature = (wallet.features as Record<string, unknown>)["standard:connect"] as ConnectFeature | undefined;
+  if (!feature?.connect) throw new Error("Wallet does not support standard:connect");
+  const result = await feature.connect();
+  const accounts = result.accounts?.filter((account) => typeof account.address === "string" && account.address.length > 0) ?? [];
+  if (accounts.length === 0) throw new Error("Wallet returned no account");
+  return accounts;
+}
+
+export async function disconnectWallet(wallet: Wallet): Promise<boolean> {
+  const feature = (wallet.features as Record<string, unknown>)["standard:disconnect"] as DisconnectFeature | undefined;
+  if (!feature?.disconnect) return false;
+  await feature.disconnect();
+  return true;
+}
+
+export function subscribeWalletAccountChanges(
+  wallet: Wallet,
+  listener: (change: StandardWalletChange) => void,
+): (() => void) | null {
+  const feature = (wallet.features as Record<string, unknown>)["standard:events"] as StandardEventsFeature | undefined;
+  if (!feature?.on) return null;
+  return feature.on("change", listener);
 }
 
 interface SignMessageFeature {
@@ -106,11 +144,9 @@ interface SignMessageFeature {
 export async function connectWalletAccount(
   wallet: Wallet,
 ): Promise<{ address: string; account: WalletAccountLike }> {
-  const feature = (wallet.features as Record<string, unknown>)["standard:connect"] as ConnectFeature | undefined;
-  if (!feature) throw new Error("Wallet does not support standard:connect");
-  const result = await feature.connect();
-  const account = result.accounts?.[0];
-  if (!account?.address) throw new Error("Wallet returned no account");
+  const accounts = await connectWalletAccounts(wallet);
+  if (accounts.length !== 1) throw new Error("Wallet returned multiple accounts; select an account before signing.");
+  const account = accounts[0];
   return { address: account.address, account };
 }
 
