@@ -1,0 +1,69 @@
+"use client";
+
+// Blocking clickwrap for accounts created without the registration form
+// (OAuth). Nothing else in the app renders until the current Terms are
+// accepted; the acceptance is recorded server-side with a version stamp.
+
+import React from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Button, Card, CardContent, CardHeader, CardTitle, Checkbox, toast } from "@/components/fs";
+import { api, type AccountState } from "@/lib/client/api";
+import { TERMS_VERSION } from "@/lib/contracts/terms";
+
+export function TermsConsent({ onAccepted }: { onAccepted: (next: AccountState) => void }) {
+  const [checked, setChecked] = React.useState(false);
+  const accept = useMutation({
+    mutationFn: () => api.post<AccountState>("/api/v1/auth/accept-terms", { termsVersion: TERMS_VERSION }),
+    onSuccess: (next) => {
+      toast.success("Terms accepted");
+      onAccepted(next);
+    },
+    onError: (e) => toast.apiError("Could not record acceptance", e),
+  });
+
+  return (
+    <div className="mx-auto flex min-h-[60vh] w-full max-w-xl items-center px-4">
+      <Card className="w-full">
+        <CardHeader>
+          <CardTitle>Before you continue</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <p className="text-sm leading-relaxed text-ink-muted">
+            Your account was created with an external sign-in, so we still need your explicit acceptance of the
+            Terms of Service and the Privacy Policy.
+          </p>
+          <label className="flex items-start gap-2 text-sm leading-relaxed text-ink">
+            <Checkbox
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+              aria-label="Accept the Terms of Service and Privacy Policy"
+            />
+            <span>
+              I have read and accept the{" "}
+              <a href="/terms" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                Terms of Service
+              </a>{" "}
+              (version {TERMS_VERSION}) and the{" "}
+              <a href="/privacy" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                Privacy Policy
+              </a>
+              .
+            </span>
+          </label>
+          <Button
+            size="sm"
+            disabled={!checked}
+            loading={accept.isPending}
+            onClick={() => accept.mutate()}
+          >
+            Accept and continue
+          </Button>
+          <p className="text-2xs text-ink-faint">
+            Acceptance is recorded with the version and timestamp. You can sign out and use a different account
+            instead.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
