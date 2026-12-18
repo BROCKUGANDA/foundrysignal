@@ -6,9 +6,9 @@ export type Section =
   | "home" | "product" | "methodology" | "evidence-explainer" | "ecosystem" | "api"
   | "pricing" | "about" | "contact" | "legal" | "privacy" | "security-disclosure" | "faq"
   | "legal-terms" | "security" | "accessibility"
-  | "auth"
-  | "dashboard" | "discover" | "dossier" | "research" | "watchlists" | "markets" | "settings" | "admin"
-  | "design-system";
+  | "auth" | "demo"
+  | "dashboard" | "discover" | "dossier" | "research" | "watchlists" | "markets" | "settings" | "admin" | "issuer" | "rooms"
+  | "simulations" | "design-system";
 
 export interface RouteMatch {
   section: Section;
@@ -33,13 +33,17 @@ const MARKETING_PATHS: Record<string, Section> = {
   security: "security",
   accessibility: "accessibility",
   auth: "auth",
+  demo: "demo",
   dashboard: "dashboard",
   discover: "discover",
   research: "research",
   watchlists: "watchlists",
   markets: "markets",
+  issuer: "issuer",
+  rooms: "rooms",
   settings: "settings",
   admin: "admin",
+  simulations: "simulations",
   "design-system": "design-system",
 };
 
@@ -66,8 +70,11 @@ const SECTION_PATHS: Partial<Record<Section, string>> = {
   research: "/research",
   watchlists: "/watchlists",
   markets: "/markets",
+  issuer: "/issuer",
+  rooms: "/rooms",
   settings: "/settings",
   admin: "/admin",
+  simulations: "/simulations",
   "design-system": "/design-system",
 };
 
@@ -180,14 +187,18 @@ const SECTION_TITLES: Record<Section, string> = {
   security: "Security",
   accessibility: "Accessibility",
   auth: "Sign in",
+  demo: "Demo sign in",
   dashboard: "Workspace",
   discover: "Discover",
   dossier: "Venture dossier",
   research: "AI analyst",
   watchlists: "Watchlists",
   markets: "Markets",
+  issuer: "Issuer portal",
+  rooms: "Research rooms",
   settings: "Settings",
   admin: "Administration",
+  simulations: "Simulations",
   "design-system": "Design system",
 };
 
