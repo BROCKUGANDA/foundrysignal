@@ -37,7 +37,7 @@ export const GATE_DEFS: Array<{ key: ReviewGateKey | typeof KILL_SWITCH_KEY; tit
     key: "PROVIDER_INTEGRATION_REVIEW",
     title: "Provider integration review",
     description:
-      "Verified Jupiter Swap API V2 integration (POST /order → client wallet signing → POST /execute), quote expiry handling, failure taxonomy, rate-limit posture and RPC submission reliability.",
+      "Verified Jupiter Swap API V2 integration (POST /order -> client wallet signing -> POST /execute), quote expiry handling, failure taxonomy, rate-limit posture and RPC submission reliability.",
   },
   {
     key: "SECURITY_REVIEW",
@@ -128,7 +128,8 @@ export async function getTradingReadiness(): Promise<TradingReadiness> {
     gates,
     conditions: { allReviewsApproved, killSwitchClear, envFlagSet },
     executionAllowed,
-    blockReason: reasons.length > 0 ? reasons.join(" · ") : "all conditions met",
+    // Persisted into TransactionRecord.failureReason by callers: keep it ASCII.
+    blockReason: reasons.length > 0 ? reasons.join("; ") : "all conditions met",
   };
 }
 

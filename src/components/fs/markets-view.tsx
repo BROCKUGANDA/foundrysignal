@@ -37,7 +37,7 @@ import {
   type MarketSnapshot,
 } from "@/components/fs";
 import { api, type Capabilities } from "@/lib/client/api";
-import { useWalletAvailability } from "@/lib/client/wallet";
+import { useWalletAvailability, connectWallet } from "@/lib/client/wallet";
 
 interface MarketAsset {
   mint: string;
@@ -448,6 +448,19 @@ function OrderIntents({ intents }: { intents: UseQueryResult<IntentsResponse> })
 function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readiness?: TradingReadiness }) {
   const { wallets, checked } = useWalletAvailability();
   const [announced, setAnnounced] = useState(false);
+  const [connected, setConnected] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  async function handleConnect(w: (typeof wallets)[number]) {
+    setConnecting(w.name);
+    try {
+      const address = await connectWallet(w);
+      setConnected(address);
+    } catch {
+      /* wallet connect failed; leave state unchanged */
+    } finally {
+      setConnecting(null);
+    }
+  }
   const enabled = Boolean(readiness?.executionAllowed || caps?.tradingExecution.available);
 
   return (
@@ -488,24 +501,10 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
             <ul className="flex flex-wrap gap-2" aria-label="Detected wallets">
               {wallets.map((w) => (
                 <li key={w.name}>
-                  <Badge tone="success" dot>
-                    <span>{w.name} detected</span>
-                    <a
-                      href="https://docs.solana.com/wallet-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`Learn about connecting ${w.name}`}
-                      onClick={() => {
-                        if (!announced) {
-                          toast.info("Wallet connection requires a signing session in your wallet");
-                          setAnnounced(true);
-                        }
-                      }}
-                      className="inline-flex"
-                    >
-                      <Icon name="externalLink" size={11} />
-                    </a>
-                  </Badge>
+                  <Badge tone="success" dot>{w.name} detected</Badge>
+                  <button type="button" onClick={() => handleConnect(w)} disabled={connecting === w.name} className="fs-data text-xs underline">
+                    {connecting === w.name ? "Connecting…" : connected ? "Connected" : "Connect"}
+                  </button>
                 </li>
               ))}
             </ul>

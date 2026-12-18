@@ -6,6 +6,8 @@ import { recordAudit } from "@/lib/domain/shared/audit";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { SolanaAdapter, isValidSolanaAddress } from "@/lib/providers/solana";
 import { ProviderError } from "@/lib/providers/framework";
+import { decodeWireTransaction } from "@/lib/solana/wire";
+import { verifySwapBalances } from "@/lib/domain/trading/binding";
 import { z } from "zod";
 
 const bodySchema = z.object({
@@ -48,6 +50,15 @@ export const POST = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("BAD_REQUEST", "walletAddress must be a valid Solana address.", false);
   }
 
+  // Signer binding (F-3/F-19, partial): the wallet that pays for and signs the
+  // submitted bytes must be the wallet named in the request. Mint/amount/
+  // slippage binding against the stored intent still requires a balance-delta
+  // simulation before execution is enabled.
+  const wire = decodeWireTransaction(signedTransaction);
+  if (wire.feePayer !== walletAddress) {
+    throw new ApiHttpError("BAD_REQUEST", "The signed transaction's fee payer is not walletAddress.", false);
+  }
+
   const intent = await db.transactionRecord.findUnique({ where: { id: intentId } });
   if (!intent || intent.userId !== ctx.userId || intent.kind !== "ORDER_INTENT") {
     throw new ApiHttpError("NOT_FOUND", "Order intent not found for this account.", false);
@@ -71,17 +82,32 @@ export const POST = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("CONFLICT", "Order intent was already consumed by another execution attempt.", false);
   }
 
+  if (!intent.quoteId) {
+    await db.transactionRecord.update({
+      where: { id: intent.id },
+      data: { status: "FAILED", failureReason: "Intent has no provider requestId; record a fresh order intent." },
+    });
+    throw new ApiHttpError("QUOTE_EXPIRED", "Order intent is missing its provider requestId; record a fresh order intent.", false);
+  }
+
   const jup = new JupiterAdapter();
   let execution;
   try {
-    execution = await jup.executeSwapOrder({ signedTransactionBase64: signedTransaction });
+    execution = await jup.executeSwapOrder({ signedTransactionBase64: signedTransaction, requestId: intent.quoteId });
   } catch (err) {
     if (err instanceof ProviderError) {
+      // A timeout or network error after the request left the process is
+      // ambiguous: the swap may have landed. Record UNCERTAIN (with the
+      // provider requestId for reconciliation), never FAILED.
+      const ambiguous = err.kind === "TIMEOUT" || err.kind === "NETWORK";
       await db.transactionRecord.update({
         where: { id: intent.id },
-        data: { status: "FAILED", failureReason: `Provider execution failed (${err.kind}): ${err.message}` },
+        data: {
+          status: ambiguous ? "UNCERTAIN" : "FAILED",
+          failureReason: `Provider execution ${ambiguous ? "outcome unknown" : "failed"} (${err.kind}): ${err.message}`,
+        },
       });
-      throw new ApiHttpError("PROVIDER_UNAVAILABLE", `Execution provider unavailable (${err.kind}). No funds moved by this call.`, err.retryable);
+      throw new ApiHttpError("PROVIDER_UNAVAILABLE", `Execution provider unavailable (${err.kind}). ${ambiguous ? "The outcome is unknown; reconcile by requestId before retrying." : "No funds moved by this call."}`, err.retryable);
     }
     // Unknown failure: release the claim to FAILED so the intent is auditable.
     await db.transactionRecord.update({
@@ -100,12 +126,49 @@ export const POST = handler(async ({ req, requestId }) => {
       const confirm = await solana.getSignatureStatus(execution.signature);
       status = confirm.err ? "FAILED" : confirm.confirmed ? "CONFIRMED" : "UNCERTAIN";
       confirmationError = confirm.err ? JSON.stringify(confirm.err) : null;
+
+      // A landed swap is only CONFIRMED (and only charged) when its token
+      // balance deltas match the intent: no more input spent than quoted and
+      // at least the slippage-adjusted output received.
+      if (status === "CONFIRMED") {
+        const balances = await solana.getTransactionTokenBalances(execution.signature).catch(() => null);
+        if (!balances) {
+          status = "UNCERTAIN";
+          confirmationError = "The swap landed but its balances are not indexed yet; not charged.";
+        } else if (balances.err) {
+          status = "FAILED";
+          confirmationError = JSON.stringify(balances.err);
+        } else {
+          const binding = verifySwapBalances({
+            intent,
+            wallet: walletAddress,
+            pre: balances.pre,
+            post: balances.post,
+          });
+          if (!binding.ok) {
+            status = "FAILED";
+            confirmationError = `Intent mismatch: ${binding.reason}`;
+          }
+        }
+      }
     } catch {
       status = "UNCERTAIN"; // confirmation probe failed — record stays UNCERTAIN, never fabricated
     }
+  } else if (execution.signature) {
+    // The provider returned a signature but not a clean Success: the chain,
+    // not the provider string, decides the outcome.
+    try {
+      const solana = new SolanaAdapter();
+      const confirm = await solana.getSignatureStatus(execution.signature);
+      status = confirm.err ? "FAILED" : confirm.confirmed ? "CONFIRMED" : "UNCERTAIN";
+      confirmationError = confirm.err ? JSON.stringify(confirm.err) : `Provider status ${execution.status}`;
+    } catch {
+      status = "UNCERTAIN";
+      confirmationError = `Provider status ${execution.status}; onchain probe failed`;
+    }
   } else {
     status = "FAILED";
-    confirmationError = execution.status;
+    confirmationError = `Provider status ${execution.status}${execution.code !== null ? ` (code ${execution.code})` : ""} with no signature`;
   }
 
   const record = await db.transactionRecord.update({
@@ -123,7 +186,7 @@ export const POST = handler(async ({ req, requestId }) => {
     targetType: "TransactionRecord",
     targetId: record.id,
     summary: `Swap execution ${status}${execution.signature ? ` · sig ${execution.signature.slice(0, 16)}…` : ""}`,
-    metadata: { intentId, walletAddress, providerStatus: execution.status, signature: execution.signature },
+    metadata: { intentId, walletAddress, providerStatus: execution.status, providerCode: execution.code, signature: execution.signature, feeBps: intent.feeBps, chargedOn: status === "CONFIRMED" ? "transaction" : "none" },
   });
 
   return {

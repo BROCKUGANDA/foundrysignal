@@ -112,7 +112,10 @@ export const POST = handler(async ({ req, requestId }) => {
       slippageBps: quote.slippageBps,
       priceImpactPct: quote.priceImpactPct,
       quoteId: quote.quoteId,
-      quoteExpiresAt: new Date(Date.now() + 30_000), // quotes are short-lived; expiry recorded, never executed
+      // Provider-reported expiry when available (RFQ orders carry expireAt);
+      // otherwise a conservative 30 s window. Never executed past it.
+      quoteExpiresAt: quote.expireAt ? new Date(quote.expireAt) : new Date(Date.now() + 30_000),
+      feeBps: quote.feeBps ?? undefined,
       failureReason: readiness.executionAllowed
         ? null
         : `Execution disabled — ${readiness.blockReason}. Intent retained as a research record.`,
