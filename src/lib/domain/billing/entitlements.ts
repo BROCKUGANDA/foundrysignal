@@ -89,7 +89,7 @@ async function findExplorerPlan() {
 
 async function resolvePlan(workspaceId: string): Promise<ResolvedPlan> {
   const subscription = await db.subscription.findFirst({
-    where: { workspaceId, status: "ACTIVE" },
+    where: { workspaceId, status: { in: ["ACTIVE", "TRIALING"] } },
     orderBy: { createdAt: "desc" },
   });
   const periodValid =

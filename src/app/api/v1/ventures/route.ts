@@ -3,9 +3,11 @@ import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { createVenture, listVentures } from "@/lib/domain/ventures/service";
 import { ZodError } from "zod";
 import { ApiHttpError } from "@/lib/contracts/http";
+import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 
 export const GET = handler(async ({ req, requestId }) => {
-  await requireAuth(); // discovery requires an account (platform gating choice; documented)
+  // Guest discovery: the venture list is public (spec 5B). Only PUBLIC ventures
+  // are listed; private workspace records stay behind authentication.
   const sp = req.nextUrl.searchParams;
   const result = await listVentures({
     q: sp.get("q") ?? undefined,
@@ -27,6 +29,11 @@ export const POST = handler(async ({ req, requestId }) => {
   const body = await req.json().catch(() => ({}));
   try {
     const result = await createVenture(body, ctx.userId, { workspaceId: ctx.workspaceId });
+    if (!result.existing) {
+      // Best-effort notification to the workspace's webhook endpoints; a
+      // delivery problem must never fail venture registration.
+      void emitWebhookEvent(ctx.workspaceId, "venture.created", { ventureId: result.ventureId, slug: result.slug }).catch(() => undefined);
+    }
     // 201 = fresh registration; 200 = matched an existing venture by normalized
     // website identity (idempotent re-submission, nothing duplicated).
     return { payload: ok(result, requestId), status: result.existing ? 200 : 201 };

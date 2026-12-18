@@ -8,6 +8,7 @@ import { isValidSolanaAddress } from "@/lib/providers/solana";
 import { slugifyFounder } from "@/lib/domain/shared/slug";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 import { z } from "zod";
 
 const AttachFounderSchema = z.object({
@@ -171,6 +172,7 @@ export const POST = handler(async ({ req, requestId }) => {
       })
     );
     await db.ventureHistoryEvent.create({ data: { ventureId: venture.id, kind: "TOKEN_ASSOCIATED", summary: `Token ${parsed.mint} associated (claimed)` } });
+    void emitWebhookEvent(ctx.workspaceId, "token.associated", { ventureId: venture.id, slug: venture.slug, mint: parsed.mint }).catch(() => undefined);
     return { payload: ok({ tokenAssetId: tokenAsset.id, jobs }, requestId), status: 202 };
   }
 

@@ -101,78 +101,90 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     throw new ApiHttpError("BAD_REQUEST", "Token mint is not a valid Solana address.", false);
   }
 
-  // ─── Identity dedup: one website = one venture. ───
-  // The evidence graph must never fragment across duplicate rows for the same
-  // real-world project, so a submission whose normalized website domain already
-  // exists resolves to the existing venture (missing identities are attached
-  // there, audit-logged) instead of creating a duplicate.
+  // Venture-level identity dedup (registry integrity): a normalized website
+  // maps to exactly one venture. A re-submission attaches any missing
+  // identities to the canonical dossier and enqueues collectors only for what
+  // is new, instead of creating a duplicate row (the unique websiteKey would
+  // otherwise surface as an INTERNAL 500) or re-collecting everything.
   if (website) {
-    const existing = await db.venture.findUnique({ where: { websiteKey: website.domain } });
-    if (existing) {
-      const jobs: string[] = [];
-      const identities: Array<{ type: string; externalId: string }> = [];
-      const attached: string[] = [];
-
-      if (website && (await attachIdentityIfMissing(existing.id, "WEBSITE", website.domain, website.url))) {
-        attached.push("WEBSITE");
+    const canonical = await db.venture.findUnique({ where: { websiteKey: website.domain } });
+    if (canonical) {
+      const attached: Array<{ type: string; externalId: string }> = [];
+      if (await attachIdentityIfMissing(canonical.id, "WEBSITE", website.domain, website.url)) {
+        attached.push({ type: "WEBSITE", externalId: website.domain });
       }
-      if (ghOrg && (await attachIdentityIfMissing(existing.id, "GITHUB_ORG", ghOrg.owner, `https://github.com/${ghOrg.owner}`))) {
-        attached.push("GITHUB_ORG");
-        identities.push({ type: "GITHUB_ORG", externalId: ghOrg.owner });
+      if (ghOrg && (await attachIdentityIfMissing(canonical.id, "GITHUB_ORG", ghOrg.owner, `https://github.com/${ghOrg.owner}`))) {
+        attached.push({ type: "GITHUB_ORG", externalId: ghOrg.owner });
+      }
+      if (ghRepo && (await attachIdentityIfMissing(canonical.id, "GITHUB_REPO", `${ghRepo.owner}/${ghRepo.repo}`, `https://github.com/${ghRepo.owner}/${ghRepo.repo}`))) {
+        attached.push({ type: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}` });
+      }
+      if (parsed.xHandle) {
+        const handle = parsed.xHandle.replace(/^@/, "");
+        if (handle && (await attachIdentityIfMissing(canonical.id, "X", handle, `https://x.com/${handle}`))) {
+          attached.push({ type: "X", externalId: handle });
+        }
+      }
+
+      const jobs: string[] = [];
+      if (attached.some((i) => i.type === "WEBSITE")) {
         jobs.push(
           await enqueue({
-            kind: "collect_github_org",
-            idempotencyKey: `collect_gh_org:${existing.id}:${ghOrg.owner}:${Date.now()}`,
-            payload: { ventureId: existing.id, org: ghOrg.owner, maxRepos: 3 },
+            kind: "collect_website",
+            idempotencyKey: `collect_website:${canonical.id}:${website.domain}:${Date.now()}`,
+            payload: { ventureId: canonical.id, url: website.url },
           })
         );
       }
-      if (ghRepo && (await attachIdentityIfMissing(existing.id, "GITHUB_REPO", `${ghRepo.owner}/${ghRepo.repo}`, `https://github.com/${ghRepo.owner}/${ghRepo.repo}`))) {
-        attached.push("GITHUB_REPO");
-        identities.push({ type: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}` });
+      if (attached.some((i) => i.type === "GITHUB_REPO") && ghRepo) {
         jobs.push(
           await enqueue({
             kind: "collect_github_repo",
-            idempotencyKey: `collect_gh_repo:${existing.id}:${ghRepo.owner}/${ghRepo.repo}:${Date.now()}`,
-            payload: { ventureId: existing.id, owner: ghRepo.owner, repo: ghRepo.repo },
+            idempotencyKey: `collect_gh_repo:${canonical.id}:${ghRepo.owner}/${ghRepo.repo}:${Date.now()}`,
+            payload: { ventureId: canonical.id, owner: ghRepo.owner, repo: ghRepo.repo },
+          })
+        );
+      } else if (attached.some((i) => i.type === "GITHUB_ORG") && ghOrg) {
+        jobs.push(
+          await enqueue({
+            kind: "collect_github_org",
+            idempotencyKey: `collect_gh_org:${canonical.id}:${ghOrg.owner}:${Date.now()}`,
+            payload: { ventureId: canonical.id, org: ghOrg.owner, maxRepos: 3 },
           })
         );
       }
-      if (parsed.xHandle) {
-        const xId = parsed.xHandle.replace(/^@/, "");
-        if (await attachIdentityIfMissing(existing.id, "X", xId, `https://x.com/${xId}`)) {
-          attached.push("X");
-          identities.push({ type: "X", externalId: xId });
-        }
-      }
       if (parsed.mint) {
-        // Mint is globally unique; reassign to this venture if already registered
         await db.tokenAsset.upsert({
           where: { mint: parsed.mint },
-          create: { ventureId: existing.id, mint: parsed.mint, association: "CLAIMED" },
-          update: { ventureId: existing.id },
+          create: { ventureId: canonical.id, mint: parsed.mint, association: "CLAIMED" },
+          update: { ventureId: canonical.id },
         });
-        identities.push({ type: "MINT", externalId: parsed.mint });
+        jobs.push(
+          await enqueue({
+            kind: "collect_solana_mint",
+            idempotencyKey: `collect_sol_mint:${canonical.id}:${parsed.mint}:${Date.now()}`,
+            payload: { ventureId: canonical.id, mint: parsed.mint },
+          })
+        );
       }
 
-      await db.ventureHistoryEvent.create({
-        data: {
-          ventureId: existing.id,
-          kind: "IDENTITY_ATTACHED",
-          summary: attached.length
-            ? `Researcher re-submission matched this venture by website; attached identities: ${attached.join(", ")}`
-            : "Researcher re-submission matched this venture by website (no new identities)",
-        },
-      });
+      if (attached.length > 0) {
+        await db.ventureHistoryEvent.create({
+          data: {
+            ventureId: canonical.id,
+            kind: "IDENTITY_LINKED",
+            summary: `Re-submission attached identity links: ${attached.map((i) => i.type).join(", ")}`,
+          },
+        });
+      }
       await recordAudit({
         actorId,
         action: "VENTURE_DEDUP_MATCH",
         targetType: "VENTURE",
-        targetId: existing.id,
-        summary: `Submission for ${website.domain} resolved to existing venture ${existing.name}${attached.length ? `; attached ${attached.join(", ")}` : " (no new identities)"}`,
+        targetId: canonical.id,
+        summary: `Re-submission matched existing venture ${canonical.slug}${attached.length ? ` (attached ${attached.length} identity link(s))` : ""}`,
       });
-
-      return { ventureId: existing.id, slug: existing.slug, jobs, identities, existing: true };
+      return { ventureId: canonical.id, slug: canonical.slug, jobs, identities: attached, existing: true };
     }
   }
 

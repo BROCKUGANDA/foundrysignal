@@ -25,7 +25,7 @@ export const DEFAULT_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 const MEMO_PREFIX = "FS";
 const INTENT_TTL_MINUTES = 30;
-const SIGNATURE_SCAN_LIMIT = 25;
+const SIGNATURE_SCAN_LIMIT = 100;
 
 export interface CheckoutConfigStatus {
   provider: string;

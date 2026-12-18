@@ -29,7 +29,9 @@ const PLAN_SEED: Array<{
     entitlements: {
       dossierAccess: "PUBLIC",
       savedVentures: 10,
-      researchRunsPerMonth: 0,
+      // Trial allowance: enough to experience the flagship analyst once,
+      // without making the paid plans pointless.
+      researchRunsPerMonth: 2,
       watchlists: 1,
       alerts: false,
       reportExport: false,

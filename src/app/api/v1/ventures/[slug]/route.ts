@@ -1,9 +1,12 @@
 import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
-import { requireAuth } from "@/lib/auth/context";
+import { resolveSession } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 
 export const GET = handler(async ({ requestId, req }) => {
-  await requireAuth();
+  // Guest discovery: a PUBLIC venture dossier is readable without an account
+  // (spec 5B). Non-public ventures stay behind a signed-in session, and the
+  // not-found error is used for both cases so existence is not leaked.
+  const session = await resolveSession();
   const slug = req.nextUrl.pathname.split("/")[4]; // /api/v1/ventures/{slug}
   const venture = await db.venture.findUnique({
     where: { slug },
@@ -29,6 +32,9 @@ export const GET = handler(async ({ requestId, req }) => {
     },
   });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  if (venture.visibility !== "PUBLIC" && !session) {
+    throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  }
 
   const evidenceCount = await db.evidenceSource.count({ where: { ventureId: venture.id } });
   const researchRuns = await db.researchRun.findMany({

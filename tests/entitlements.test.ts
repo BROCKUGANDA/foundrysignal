@@ -61,7 +61,7 @@ describe("Explorer fallback (no subscription)", () => {
   test("absent subscription resolves to Explorer entitlements", async () => {
     const ws = await makeWorkspace("free");
     const ent = await getEntitlements(ws.id);
-    expect(planLimit(ent, "researchRunsPerMonth")).toBe(0);
+    expect(planLimit(ent, "researchRunsPerMonth")).toBe(2); // trial allowance
     expect(planLimit(ent, "watchlists")).toBe(1);
     expect(planLimit(ent, "savedVentures")).toBe(10);
     expect(ent.reportExport).toBe(false);
@@ -71,7 +71,8 @@ describe("Explorer fallback (no subscription)", () => {
     const ws = await makeWorkspace("free-402");
     const ctx = fakeCtx(ws.id);
     await expect(requireEntitlement(ctx, "reportExport")).rejects.toMatchObject({ code: "PAYMENT_REQUIRED" });
-    await expect(assertPlanAllows(ctx, "researchRunsPerMonth")).rejects.toMatchObject({ code: "PAYMENT_REQUIRED" });
+    // The AI analyst keeps a small trial allowance on the free tier.
+    expect(await assertPlanAllows(ctx, "researchRunsPerMonth")).toBe(2);
   });
 
   test("currentPlan reports Explorer with no subscription", async () => {
