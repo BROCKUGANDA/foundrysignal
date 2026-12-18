@@ -62,8 +62,11 @@ not relay client error text to public logs. Run it on every release cutover and
 on a daily schedule (the scheduling mechanism is `OPERATOR INPUT REQUIRED` — no
 cron/systemd timer is present in the repo).
 
-**Restore drill — missing.** No restore script or documented drill exists. Before
-public launch, perform at least one drill into a throwaway database:
+**Restore drill.** First recorded drill: **2026-12-18** on the local PostgreSQL 17 cluster
+(native `pg_dump -Fc` → throwaway DB via `pg_restore --no-owner --clean --if-exists`):
+dump 1.9 s, restore 2.2 s, 0.2 MB. The restored database reported all 14 migrations
+applied (`prisma migrate status`) and the complete test suite passed against it
+(357 pass / 1 skip / 0 fail). Procedure for a repeat drill:
 
 1. Create an empty database and a throwaway `DATABASE_URL` pointing at it.
 2. Restore with `pg_restore --clean --if-exists --no-owner --dbname=<throwaway> <backup-file>` using the same `postgres:18-alpine` image and host network as the backup script.

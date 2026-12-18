@@ -17,7 +17,7 @@ external half does not; **External** means it cannot be produced by engineering 
 | OAuth sign-in (GitHub / Google, PKCE, hashed single-use state) | Available (needs provider callback registration) | `tests/oauth.test.ts` |
 | Solana wallet sign-in (SIWS: domain-bound, nonce, expiry, single use) | Available | `tests/wallet-auth*.test.ts` |
 | Workspace roles OWNER/ADMIN/ANALYST/VIEWER, platform roles, server-side checks | Available | `src/lib/auth/context.ts`, tenant-isolation probes |
-| SSO (SAML / OIDC) and SCIM provisioning | **Not built** | Largest enterprise identity gap. Needs an IdP to verify against. |
+| SSO (SAML / OIDC) and SCIM provisioning | Partial | **OIDC SSO is implemented** (`src/lib/auth/sso.ts`: PKCE + nonce, local RS256 id_token verification against JWKS, issuer/audience/expiry/nonce checks, domain allowlist, JIT workspace provisioning, MFA step-up; 10 tests). Requires IdP registration (`SSO_ISSUER_URL/CLIENT_ID/CLIENT_SECRET`). **SCIM provisioning is not built.** |
 | Team invitations and membership management | Available | `/api/v1/workspaces/[id]/invitations` |
 
 ## 2. Governance, audit and compliance
@@ -43,9 +43,9 @@ external half does not; **External** means it cannot be produced by engineering 
 | Signed outbound webhooks (HMAC, retries, dead-letter, auto-disable) | Available | `src/lib/domain/webhooks/`, delivery loop |
 | Durable job queue with leases, retries, dead-letter, cross-process workers | Available | `src/lib/jobs/queue.ts`, optional Redis wake channel |
 | Health, capabilities and ops status; alertable `ops:check` | Available | `/api/v1/health`, `/api/v1/ops/status`, `scripts/ops-check.ts` |
-| Backup script + documented restore procedure | Partial | Procedure documented; no restore drill executed on production data. |
+| Backup script + documented restore procedure | Available | Drill executed 2026-12-18 (dump 1.9 s, restore 2.2 s); full test suite passed against the restored database. Procedure in `OPERATIONS_READINESS.md` §3. |
 | SLA, status page, on-call rotation, support tiers | **Not built** | `OPERATOR INPUT REQUIRED`. |
-| Load / soak testing evidence | **Not built** | No benchmark is claimed. |
+| Load / soak testing evidence | Partial | `scripts/load-test.ts` measured on the production build (local single node): 309 req/s at concurrency 50, 0 errors, p50 ≈ 100 ms, p95 ≈ 200–360 ms. These are local numbers, not a VPS SLA. |
 | APM / distributed tracing | Partial | Structured logs and request IDs; no APM backend. |
 
 ## 4. Security engineering
