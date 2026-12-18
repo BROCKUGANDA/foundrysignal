@@ -30,6 +30,10 @@ import {
   type BadgeTone,
 } from "@/components/fs";
 import { api, type AccountState, type Capabilities } from "@/lib/client/api";
+import { WalletLinkCard } from "@/components/fs/wallet-auth";
+import { PracticeTransactionsCard } from "@/components/fs/practice";
+import { AttestationsCard } from "@/components/fs/attestations";
+import { DeveloperSettings } from "@/components/fs/developer-settings";
 import { USER_TYPES, USER_TYPE_LABELS } from "@/lib/contracts/api";
 import { useApp } from "@/lib/client/store";
 
@@ -505,8 +509,7 @@ function MfaCard() {
 
         {status.data && !status.data.configured && (
           <p className="text-xs leading-relaxed text-ink-muted">
-            Two-factor authentication is available only when the server has an <code>MFA_ENCRYPTION_KEY</code>. It is not
-            configured in this deployment, so no enrollment is offered and no authenticator state is simulated.
+            Two-factor authentication is not available for this account.
           </p>
         )}
 
@@ -818,13 +821,15 @@ function SecuritySection() {
                 )}
               </ul>
               <p className="mt-2 text-2xs leading-relaxed text-ink-faint">
-                Device and browser metadata are not captured by this deployment — sessions are identified by their
-                creation and last-activity times. Changing your password revokes every other session automatically.
+                Sessions are identified by their creation and last-activity times. Changing your password revokes
+                every other session automatically.
               </p>
             </>
           )}
         </CardContent>
       </Card>
+
+      <WalletLinkCard />
     </SectionShell>
   );
 }
@@ -865,6 +870,29 @@ export function SettingsView({
     onError: (e) => toast.apiError("Profile not updated", e),
   });
 
+  const resendVerification = useMutation({
+    mutationFn: () => api.post("/api/v1/auth/request-verification", { email: account.email }),
+    onSuccess: () => toast.success("If this address still needs verifying, a fresh link is on its way."),
+    onError: (e) => toast.apiError("Verification email not sent", e),
+  });
+
+  const exportAccount = useMutation({
+    mutationFn: () => api.get<Record<string, unknown>>("/api/v1/account/export"),
+    onSuccess: (data) => {
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `foundrysignal-account-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Account data downloaded");
+    },
+    onError: (e) => toast.apiError("Export failed", e),
+  });
+
   const deleteAccount = useMutation({
     mutationFn: () => api.del("/api/v1/account"),
     onSuccess: () => {
@@ -895,7 +923,7 @@ export function SettingsView({
       <header>
         <h1 className="fs-brand text-xl font-bold text-ink">Settings</h1>
         <p className="mt-1 text-xs leading-relaxed text-ink-muted">
-          Account, workspace, appearance, and the honest capability registry for this deployment.
+          Account, workspace, appearance and security settings.
         </p>
       </header>
 
@@ -921,11 +949,37 @@ export function SettingsView({
                     verified
                   </Badge>
                 ) : (
-                  <Badge tone="warning" dot>
-                    unverified
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="warning" dot>
+                      unverified
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={resendVerification.isPending}
+                      onClick={() => resendVerification.mutate()}
+                    >
+                      Resend link
+                    </Button>
+                  </div>
                 )}
               </div>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--fs-border)] pt-3 sm:col-span-2">
+              <div>
+                <div className="fs-data text-2xs text-ink-faint">Your data</div>
+                <p className="text-2xs text-ink-muted">
+                  Download a JSON copy of your account data. Credentials are never included.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={exportAccount.isPending}
+                onClick={() => exportAccount.mutate()}
+              >
+                Download my data
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -967,6 +1021,14 @@ export function SettingsView({
       <SecuritySection />
 
       <BillingSection canPurchase={canPurchase} requestedPlan={checkoutParam} />
+
+      <SectionShell title="Practice transactions" glyph="onchain" id="fs-practice">
+        <PracticeTransactionsCard />
+      </SectionShell>
+
+      <SectionShell title="Onchain attestations" glyph="attestation" id="fs-attestations">
+        <AttestationsCard />
+      </SectionShell>
 
       <SectionShell title="Appearance & motion" id="fs-appearance">
         <Card>
@@ -1026,6 +1088,8 @@ export function SettingsView({
         )}
       </SectionShell>
       ) : null}
+
+      <DeveloperSettings canManage={canPurchase} />
 
       <SectionShell title="Danger zone" glyph="risk" id="fs-danger">
         <Card className="border-[var(--fs-danger-border)]">

@@ -5,6 +5,9 @@ import { USER_TYPES } from "@/lib/contracts/api";
 import { slugifyWorkspace } from "@/lib/domain/shared/slug";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { sendVerificationEmail } from "@/lib/domain/email/service";
+import { ensurePlans } from "@/lib/domain/billing/plans";
+import { TERMS_VERSION } from "@/lib/contracts/terms";
+import { rateLimit } from "@/lib/rate-limit";
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import { issueMfaChallenge } from "./mfa";
@@ -110,6 +113,28 @@ function clearLoginThrottle(email: string, ip: string): void {
   loginAttempts.delete(emailThrottleKey(email));
 }
 
+// Shared backstop on top of the in-process map: the same two buckets live in
+// Postgres, so a restart or a second app instance cannot be used to widen the
+// lockout. The limiter fails open on a database error by design, and the local
+// map above still throttles. Successful sign-in clears both stores.
+async function checkSharedLoginThrottle(email: string, ip: string): Promise<void> {
+  const [byEmail, byNetwork] = await Promise.all([
+    rateLimit({ key: `login:${emailThrottleKey(email)}`, limit: MAX_ATTEMPTS_PER_EMAIL, windowMs: LOCKOUT_MS }),
+    rateLimit({ key: `login:${throttleKey(email, ip)}`, limit: MAX_ATTEMPTS, windowMs: LOCKOUT_MS }),
+  ]);
+  if (!byEmail.allowed || !byNetwork.allowed) {
+    throw new ApiHttpError("RATE_LIMITED", "Too many login attempts. Try again later.", true);
+  }
+}
+
+async function clearSharedLoginThrottle(email: string, ip: string): Promise<void> {
+  await db.rateLimitBucket
+    .deleteMany({
+      where: { key: { in: [`login:${emailThrottleKey(email)}`, `login:${throttleKey(email, ip)}`] } },
+    })
+    .catch(() => undefined);
+}
+
 // registration throttle: bounded per-IP counter (abuse guard; single-instance scope)
 const registerByIp = new Map<string, { count: number; windowStart: number }>();
 const REGISTER_MAX_PER_HOUR = 10;
@@ -153,6 +178,25 @@ export async function registerUser(input: unknown, ip: string) {
     data: { name: name ? `${name}'s workspace` : "Personal workspace", slug: slugifyWorkspace(`ws-${user.id.slice(-8)}`), kind: "PERSONAL" },
   });
   await db.membership.create({ data: { workspaceId: ws.id, userId: user.id, role: "OWNER" } });
+  // Trial: grant a 14-day Researcher plan so new accounts can exercise paid
+  // capabilities before converting. Falls back to Explorer if seeding fails.
+  try {
+    await ensurePlans();
+    const trialPlan = await db.plan.findUnique({ where: { code: "RESEARCHER" } });
+    if (trialPlan) {
+      await db.subscription.create({
+        data: {
+          workspaceId: ws.id,
+          planId: trialPlan.id,
+          status: "TRIALING",
+          provider: "none",
+          currentPeriodEnd: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+        },
+      });
+    }
+  } catch {
+    /* trial provisioning is best-effort; entitlements fall back to Explorer */
+  }
   await createSession(user.id, ws.id);
   await recordAudit({ actorId: user.id, action: "AUTH_REGISTER", targetType: "USER", targetId: user.id, summary: `Account registered (${userType})`, metadata: { ip, userType } });
 
@@ -176,9 +220,67 @@ export async function registerUser(input: unknown, ip: string) {
   return { userId: user.id, workspaceId: ws.id, userType, verificationEmailSent: mail.delivered };
 }
 
+/**
+ * Re-sends the email-verification link. Always reports success so the endpoint
+ * never reveals whether an address has an account; only the newest link stays
+ * valid, so a re-send invalidates the previous one.
+ */
+export async function requestVerificationEmail(input: unknown) {
+  const { email } = z.object({ email: z.string().max(320) }).parse(input);
+  const normalized = z.string().email().parse(email.trim().toLowerCase());
+  const user = await db.user.findUnique({ where: { emailHash: emailHash(normalized) } });
+  if (user && user.status === "ACTIVE" && !user.emailVerifiedAt) {
+    const token = randomBytes(32).toString("base64url");
+    await db.verificationToken.deleteMany({
+      where: { identifier: normalized, action: "VERIFY_EMAIL", usedAt: null },
+    });
+    await db.verificationToken.create({
+      data: {
+        identifier: normalized,
+        tokenHash: sha256(token),
+        action: "VERIFY_EMAIL",
+        expires: new Date(Date.now() + 24 * 3600 * 1000),
+      },
+    });
+    const result = await sendVerificationEmail(normalized, token);
+    if (!result.delivered) {
+      console.info(JSON.stringify({ level: "info", component: "auth", message: `verification email not delivered: ${result.reason ?? "EMAIL_NOT_CONFIGURED"}` }));
+    }
+  }
+  return { sent: true as const };
+}
+
+export const AcceptTermsSchema = z.object({ termsVersion: z.string().min(1).max(40) });
+
+/**
+ * Records clickwrap acceptance for an account created another way (OAuth).
+ * The posted version must be the current one: accepting a stale version would
+ * record consent to terms the user never saw.
+ */
+export async function acceptTerms(userId: string, input: unknown) {
+  const { termsVersion } = AcceptTermsSchema.parse(input);
+  if (termsVersion !== TERMS_VERSION) {
+    throw new ApiHttpError("CONFLICT", "The Terms have changed. Reload and read the current version.", false);
+  }
+  await db.user.update({
+    where: { id: userId },
+    data: { termsAcceptedAt: new Date(), termsVersion },
+  });
+  await recordAudit({
+    actorId: userId,
+    action: "TERMS_ACCEPT",
+    targetType: "USER",
+    targetId: userId,
+    summary: `Terms accepted (${termsVersion})`,
+    metadata: { termsVersion },
+  });
+  return getAccountState(userId);
+}
+
 export async function loginUser(input: unknown, ip: string) {
   const { email, password } = LoginSchema.parse(input);
   checkLoginThrottle(email, ip);
+  await checkSharedLoginThrottle(email, ip);
   const user = await db.user.findUnique({ where: { emailHash: emailHash(email) } });
   // Uniform failure, uniform timing: unknown emails still run a bcrypt
   // compare (same cost factor) against a generated throwaway hash so response
@@ -197,6 +299,7 @@ export async function loginUser(input: unknown, ip: string) {
     throw new ApiHttpError("UNAUTHENTICATED", "Invalid email or password.", false);
   }
   clearLoginThrottle(email, ip);
+  await clearSharedLoginThrottle(email, ip);
 
   // A correct password is step one only for accounts with an enabled second
   // factor. No session is created here: the client must exchange the
@@ -232,6 +335,8 @@ export async function getAccountState(userId: string) {
     platformRole: user.platformRole,
     userType: user.userType,
     emailVerified: !!user.emailVerifiedAt,
+    termsAccepted: !!user.termsAcceptedAt,
+    termsVersion: user.termsVersion,
     workspaces: memberships.map((m) => ({
       id: m.workspace.id,
       name: m.workspace.name,

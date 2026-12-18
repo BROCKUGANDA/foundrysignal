@@ -1,14 +1,16 @@
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import { handler, ApiHttpError } from "@/lib/contracts/http";
-import { registerUser, loginUser, logoutUser } from "@/lib/auth/service";
+import { acceptTerms, registerUser, loginUser, logoutUser, requestVerificationEmail } from "@/lib/auth/service";
 import { resolveSession, sha256, emailHash, hashPassword } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { sendPasswordResetEmail } from "@/lib/domain/email/service";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { clientIp } from "@/lib/auth/client-ip";
 import { verifyMfaChallenge } from "@/lib/auth/mfa";
+import { createWalletChallenge, verifyWalletChallenge } from "@/lib/auth/wallet";
 import { cookies } from "next/headers";
+import type { NextRequest } from "next/server";
 
 function meta(requestId: string) {
   return { requestId, timestamp: new Date().toISOString(), version: "v1" };
@@ -19,12 +21,40 @@ const ResetSchema = z.object({
   token: z.string().min(16).max(512),
   password: z.string().min(10, "Password must be at least 10 characters.").max(200),
 });
-const RequestResetSchema = z.object({ email: z.string().email().max(320) });
+const RequestResetSchema = z.object({ email: z.string().max(320) });
 const MfaVerifySchema = z.object({
   challenge: z.string().min(16).max(512),
   code: z.string().regex(/^\d{6,8}$/).optional(),
   recoveryCode: z.string().min(8).max(64).optional(),
 });
+const WalletChallengeSchema = z.object({
+  address: z.string().min(32).max(44),
+});
+const WalletVerifySchema = z.object({
+  nonce: z.string().regex(/^[a-f0-9]{32}$/),
+  address: z.string().min(32).max(44),
+  // 64-byte Ed25519 signature, base64. Upper bound leaves room for padding.
+  signature: z.string().min(64).max(512),
+  signedMessage: z.string().max(8192).optional(),
+});
+
+/**
+ * Canonical origin for the SIWS domain binding. Configured site URL wins;
+ * request headers are only a development fallback, never in production.
+ */
+function challengeOrigin(req: NextRequest): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "NEXT_PUBLIC_SITE_URL must be set for wallet sign-in.", false);
+  }
+  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || req.nextUrl.protocol.replace(":", "");
+  const host =
+    req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    req.headers.get("host") ||
+    req.nextUrl.host;
+  return `${proto}://${host}`;
+}
 
 /** Consumes a VERIFY_EMAIL token and marks the account's email verified.
  * Already-used tokens are treated as success (mail clients may prefetch
@@ -93,7 +123,7 @@ async function resetPasswordWithToken(body: unknown) {
 async function requestPasswordReset(body: unknown) {
   const parsed = RequestResetSchema.safeParse(body);
   if (!parsed.success) throw new ApiHttpError("VALIDATION_FAILED", "A valid email address is required.", false);
-  const email = parsed.data.email.trim().toLowerCase();
+  const email = z.string().email().parse(parsed.data.email.trim().toLowerCase());
   const user = await db.user.findUnique({ where: { emailHash: emailHash(email) } });
   if (user && user.status === "ACTIVE") {
     const token = randomBytes(32).toString("base64url");
@@ -133,6 +163,41 @@ export const POST = handler(async ({ req, requestId }) => {
     await logoutUser(session?.userId);
     return { payload: { success: true, data: { ok: true }, metadata: meta(requestId) } };
   }
+  if (action === "wallet-challenge") {
+    const parsed = WalletChallengeSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ApiHttpError("VALIDATION_FAILED", "A connected wallet address is required.", false);
+    }
+    // A signed-in caller gets a LINK challenge; an anonymous caller gets a
+    // SIGN_IN challenge that can only succeed for an already-linked wallet.
+    const session = await resolveSession();
+    const challenge = await createWalletChallenge({
+      address: parsed.data.address,
+      origin: challengeOrigin(req),
+      userId: session?.userId ?? null,
+    });
+    return { payload: { success: true, data: challenge, metadata: meta(requestId) } };
+  }
+  if (action === "wallet-verify") {
+    const parsed = WalletVerifySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ApiHttpError("VALIDATION_FAILED", "nonce, address and a base64 signature are required.", false);
+    }
+    const result = await verifyWalletChallenge(parsed.data);
+    return {
+      payload: {
+        success: true,
+        data: {
+          address: result.address,
+          linkedNow: result.linkedNow,
+          signedIn: result.signedIn,
+          mfaRequired: result.mfaRequired,
+          mfaChallenge: result.mfaChallenge,
+        },
+        metadata: meta(requestId),
+      },
+    };
+  }
   if (action === "verify") {
     const result = await verifyEmailToken(body);
     return { payload: { success: true, data: result, metadata: meta(requestId) } };
@@ -143,6 +208,16 @@ export const POST = handler(async ({ req, requestId }) => {
   }
   if (action === "request-reset") {
     const result = await requestPasswordReset(body);
+    return { payload: { success: true, data: result, metadata: meta(requestId) } };
+  }
+  if (action === "request-verification") {
+    const result = await requestVerificationEmail(body);
+    return { payload: { success: true, data: result, metadata: meta(requestId) } };
+  }
+  if (action === "accept-terms") {
+    const session = await resolveSession();
+    if (!session) throw new ApiHttpError("UNAUTHENTICATED", "Authentication required.", false);
+    const result = await acceptTerms(session.userId, body);
     return { payload: { success: true, data: result, metadata: meta(requestId) } };
   }
   if (action === "mfa-challenge") {

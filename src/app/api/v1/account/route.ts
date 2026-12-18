@@ -4,7 +4,8 @@ import { getAccountState, requestAccountDeletion, updateAccount } from "@/lib/au
 import { ApiHttpError } from "@/lib/contracts/http";
 
 export const GET = handler(async ({ requestId }) => {
-  const ctx = await requireAuth();
+  // Allowed before Terms acceptance: this is what renders the consent gate.
+  const ctx = await requireAuth({ allowUnacceptedTerms: true });
   const state = await getAccountState(ctx.userId);
   return { payload: ok({ ...state, workspaceRole: ctx.workspaceRole, activeWorkspaceId: ctx.workspaceId }, requestId) };
 });

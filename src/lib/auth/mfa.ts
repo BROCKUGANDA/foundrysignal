@@ -22,6 +22,7 @@ import QRCode from "qrcode";
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { rateLimit } from "@/lib/rate-limit";
 import { createSession, sha256 } from "./session";
 import {
   DEFAULT_TOTP_PARAMS,
@@ -102,12 +103,12 @@ function credentialParams(credential: {
   return { algorithm, digits: credential.digits, stepSeconds: credential.stepSeconds };
 }
 
-// Bounded, in-process attempt counters keyed by purpose. A distributed store
-// is a documented follow-up; the DB-backed write rate limiter in `handler`
-// provides a second, cross-process layer on every one of these endpoints.
+// Bounded attempt counters keyed by purpose. The in-process map is the fast
+// path; the same counter also lives in Postgres (rate-limit.ts) so a restart or
+// a second app instance cannot reset the brute-force budget.
 const codeAttempts = new Map<string, { count: number; until: number }>();
 
-function bumpCodeAttempt(key: string): void {
+async function bumpCodeAttempt(key: string): Promise<void> {
   const now = Date.now();
   for (const [k, v] of codeAttempts) if (now >= v.until) codeAttempts.delete(k);
   if (codeAttempts.size >= MAX_ATTEMPT_KEYS) codeAttempts.clear();
@@ -117,13 +118,15 @@ function bumpCodeAttempt(key: string): void {
   } else {
     codeAttempts.set(key, { count: 1, until: now + CODE_ATTEMPT_WINDOW_MS });
   }
-  if (entry && entry.count >= MAX_CODE_ATTEMPTS) {
+  const shared = await rateLimit({ key: `mfa:${key}`, limit: MAX_CODE_ATTEMPTS, windowMs: CODE_ATTEMPT_WINDOW_MS });
+  if ((entry && entry.count >= MAX_CODE_ATTEMPTS) || !shared.allowed) {
     throw new ApiHttpError("RATE_LIMITED", "Too many incorrect authentication codes. Try again later.", true);
   }
 }
 
-function clearCodeAttempts(key: string): void {
+async function clearCodeAttempts(key: string): Promise<void> {
   codeAttempts.delete(key);
+  await db.rateLimitBucket.deleteMany({ where: { key: `mfa:${key}` } }).catch(() => undefined);
 }
 
 /** Never expose the secret, ciphertext, or recovery hashes from this function. */
@@ -148,7 +151,7 @@ export async function getMfaStatus(userId: string) {
  * Issues a short-lived, single-use challenge after a correct password.
  * Returns null when the account has no enabled second factor.
  */
-export async function issueMfaChallenge(userId: string): Promise<string | null> {
+export async function issueMfaChallenge(userId: string, reason = "Password accepted"): Promise<string | null> {
   const credential = await db.mfaCredential.findUnique({ where: { userId } });
   if (!credential?.enabled) return null;
   if (!mfaConfigured()) {
@@ -176,7 +179,7 @@ export async function issueMfaChallenge(userId: string): Promise<string | null> 
     action: "AUTH_MFA_CHALLENGE",
     targetType: "USER",
     targetId: userId,
-    summary: "Password accepted; second-factor challenge issued",
+    summary: `${reason}; second-factor challenge issued`,
   });
   return challenge;
 }
@@ -201,7 +204,7 @@ export async function verifyMfaChallenge(input: {
     throw new ApiHttpError("VALIDATION_FAILED", "Provide exactly one authentication code or recovery code.", false);
   }
   const tokenHash = sha256(input.challenge);
-  bumpCodeAttempt(`challenge:${tokenHash}`);
+  await bumpCodeAttempt(`challenge:${tokenHash}`);
 
   const token = await db.verificationToken.findUnique({ where: { tokenHash } });
   if (!token || token.action !== CHALLENGE_ACTION) {
@@ -251,7 +254,7 @@ export async function verifyMfaChallenge(input: {
     summary: `Second factor accepted (${method})`,
     metadata: { ip: input.ip, method },
   });
-  clearCodeAttempts(`challenge:${tokenHash}`);
+  await clearCodeAttempts(`challenge:${tokenHash}`);
   return { userId: token.identifier, workspaceId: membership?.workspaceId ?? null, method };
 }
 
@@ -398,7 +401,7 @@ export async function confirmEnrollment(input: {
     throw new ApiHttpError("VALIDATION_FAILED", "There is no pending enrollment to confirm.", false);
   }
   const attemptKey = `${input.userId}|confirm`;
-  bumpCodeAttempt(attemptKey);
+  await bumpCodeAttempt(attemptKey);
   const secret = decryptSecret(credential, input.userId);
   const result = verifyTotp({
     secretBase32: secret,
@@ -444,7 +447,7 @@ export async function confirmEnrollment(input: {
     targetId: input.userId,
     summary: "TOTP second factor enabled",
   });
-  clearCodeAttempts(attemptKey);
+  await clearCodeAttempts(attemptKey);
   return { enabled: true, recoveryCodes, otherSessionsRevoked: otherSessionsRevoked.count };
 }
 
@@ -456,7 +459,7 @@ export async function regenerateRecoveryCodes(input: {
   const credential = await db.mfaCredential.findUnique({ where: { userId: input.userId, enabled: true } });
   if (!credential) throw new ApiHttpError("VALIDATION_FAILED", "Two-factor authentication is not enabled.", false);
   const attemptKey = `${input.userId}|recovery`;
-  bumpCodeAttempt(attemptKey);
+  await bumpCodeAttempt(attemptKey);
   const method = await settleSecondFactor({ credential, userId: input.userId, code: input.code, nowSeconds: input.nowSeconds });
   if (method !== "totp") throw new ApiHttpError("UNAUTHENTICATED", "That code is invalid or has already been used.", false);
   const recoveryCodes = generateRecoveryCodes();
@@ -473,7 +476,7 @@ export async function regenerateRecoveryCodes(input: {
     targetId: input.userId,
     summary: "TOTP recovery codes regenerated; previous codes invalidated",
   });
-  clearCodeAttempts(attemptKey);
+  await clearCodeAttempts(attemptKey);
   return { recoveryCodes };
 }
 
@@ -486,7 +489,7 @@ export async function disableMfa(input: {
   const credential = await db.mfaCredential.findUnique({ where: { userId: input.userId, enabled: true } });
   if (!credential) throw new ApiHttpError("VALIDATION_FAILED", "Two-factor authentication is not enabled.", false);
   const attemptKey = `${input.userId}|disable`;
-  bumpCodeAttempt(attemptKey);
+  await bumpCodeAttempt(attemptKey);
   const method = await settleSecondFactor({
     credential,
     userId: input.userId,
@@ -512,6 +515,6 @@ export async function disableMfa(input: {
     targetId: input.userId,
     summary: `TOTP second factor disabled (authorised by ${method})`,
   });
-  clearCodeAttempts(attemptKey);
+  await clearCodeAttempts(attemptKey);
   return { disabled: true };
 }

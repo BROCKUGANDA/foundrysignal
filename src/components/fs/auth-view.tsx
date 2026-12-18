@@ -8,6 +8,7 @@
 import React, { useState } from "react";
 import { Button, Card, CardContent, Checkbox, Field, Glyph, Icon, Input, LogoLockup, Select, toast } from "@/components/fs";
 import { useApp } from "@/lib/client/store";
+import { WalletSignInPanel } from "@/components/fs/wallet-auth";
 import { api, ApiClientError, type AccountState, type Capabilities } from "@/lib/client/api";
 import { USER_TYPES, USER_TYPE_LABELS } from "@/lib/contracts/api";
 import { TERMS_VERSION } from "@/lib/contracts/terms";
@@ -499,6 +500,15 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
                   </div>
                 )}
 
+                {isCredentialMode && mode === "login" && (
+                  <WalletSignInPanel
+                    onAuthenticated={async (account) => {
+                      await acceptInviteIfPresent();
+                      onAuthenticated(account);
+                    }}
+                  />
+                )}
+
                 {isCredentialMode && (
                   <Button type="button" variant="link" className="w-full justify-center text-xs" onClick={swapMode}>
                     {mode === "register" ? "Already have an account? Sign in" : "Need an account? Register"}
@@ -550,16 +560,14 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
             </CardContent>
           </Card>
 
-          <div className="flex items-start gap-2.5 rounded-lg border border-[var(--fs-border)] bg-surface-2 p-4">
-            <span aria-hidden="true" className="mt-0.5 shrink-0 text-[var(--fs-info-fg)]">
-              <Glyph name="risk" size={14} />
-            </span>
-            <p className="text-2xs leading-relaxed text-ink-muted">
-              Email verification and password reset depend on provider domain setup. TOTP two-factor authentication can
-              be enabled under Settings → Security when the server's MFA key is configured; it is never simulated.
-              OAuth buttons appear only for providers configured with callback URLs registered at the provider.
-            </p>
-          </div>
+          <Button
+            type="button"
+            variant="link"
+            className="w-full justify-center text-xs"
+            onClick={() => navigate("demo")}
+          >
+            Just looking around? Explore the platform in demo mode
+          </Button>
         </div>
       </main>
     </div>

@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { resolveSession, ResolvedSession } from "./session";
 import { ApiHttpError } from "@/lib/contracts/http";
+import { TERMS_VERSION } from "@/lib/contracts/terms";
 
 export type PlatformRole = "USER" | "MODERATOR" | "PLATFORM_ADMIN";
 export type WorkspaceRole = "OWNER" | "ADMIN" | "ANALYST" | "VIEWER";
@@ -18,14 +19,25 @@ export interface AuthContext {
 /**
  * Resolves the authenticated user + active workspace.
  * Throws UNAUTHENTICATED / FORBIDDEN as ApiHttpError for route handlers.
+ *
+ * Unless `allowUnacceptedTerms` is set, a session whose account has not
+ * accepted the current Terms of Service is rejected: the consent gate is
+ * enforced here, not only in the client. The account-read and accept-terms
+ * routes opt out so the gate itself can render.
  */
-export async function requireAuth(): Promise<AuthContext> {
+export async function requireAuth(options?: { allowUnacceptedTerms?: boolean }): Promise<AuthContext> {
   const session = await resolveSession();
   if (!session) throw new ApiHttpError("UNAUTHENTICATED", "Authentication required.", false);
 
   const user = await db.user.findUnique({ where: { id: session.userId } });
   if (!user || user.status === "DELETED") {
     throw new ApiHttpError("UNAUTHENTICATED", "Session is no longer valid.", false);
+  }
+
+  if (!options?.allowUnacceptedTerms && (!user.termsAcceptedAt || user.termsVersion !== TERMS_VERSION)) {
+    throw new ApiHttpError("FORBIDDEN", "Accept the current Terms of Service to continue.", false, {
+      reason: "TERMS_REQUIRED",
+    });
   }
 
   const wsId =
