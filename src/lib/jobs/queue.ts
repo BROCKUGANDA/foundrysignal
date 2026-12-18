@@ -3,6 +3,7 @@
 
 import { db } from "@/lib/db";
 import { randomUUID } from "crypto";
+import { publishWake, subscribeWake } from "./wake";
 
 export type JobFailureClass = "TRANSIENT" | "PERMANENT";
 
@@ -58,6 +59,9 @@ export async function enqueue(opts: EnqueueOptions): Promise<string> {
       runAt: new Date(Date.now() + (opts.delayMs ?? 0)),
     },
   });
+  // Nudge workers in every process (no-op without REDIS_URL). The row above is
+  // already durable, so a lost wake only costs one poll interval.
+  void publishWake();
   return job.id;
 }
 
@@ -147,33 +151,50 @@ async function runJob(jobId: string): Promise<void> {
 
 let workerRunning = false;
 let workerInterval: ReturnType<typeof setInterval> | null = null;
+let wakeUnsubscribe: (() => void) | null = null;
+
+async function workerTick(): Promise<void> {
+  if (workerRunning) return;
+  workerRunning = true;
+  try {
+    const ids = await claimDueJobs(3);
+    for (const id of ids) {
+      await runJob(id);
+    }
+    await requeueExpiredLeases();
+  } catch (err) {
+    console.error(JSON.stringify({ level: "error", component: "worker", message: String(err) }));
+  } finally {
+    workerRunning = false;
+  }
+}
 
 /**
- * Starts the in-process worker loop (2s poll, batch of 3). Production: BullMQ
- * worker process consumes the same job kinds.
+ * Starts the in-process worker loop. The 2s poll is the durable fallback; a
+ * Redis wake signal (REDIS_URL) makes jobs run immediately across processes.
+ * Safe to run in several processes at once: claims are atomic leases.
  */
 export function startWorker(opts?: { unref?: boolean }): void {
   if (workerInterval) return;
-  workerInterval = setInterval(async () => {
-    if (workerRunning) return;
-    workerRunning = true;
-    try {
-      const ids = await claimDueJobs(3);
-      for (const id of ids) {
-        await runJob(id);
-      }
-      await requeueExpiredLeases();
-    } catch (err) {
-      console.error(JSON.stringify({ level: "error", component: "worker", message: String(err) }));
-    } finally {
-      workerRunning = false;
-    }
+  workerInterval = setInterval(() => {
+    void workerTick();
   }, 2000);
+  wakeUnsubscribe = subscribeWake(() => {
+    void workerTick();
+  });
   // Default unref so a dev server can exit cleanly; a standalone worker keeps
   // the process alive because the interval must be ref'd.
   if (opts?.unref !== false && typeof workerInterval === "object" && "unref" in workerInterval) {
     (workerInterval as unknown as { unref: () => void }).unref();
   }
+}
+
+/** Stops the loop and its wake subscription (tests, graceful shutdown). */
+export function stopWorker(): void {
+  if (workerInterval) clearInterval(workerInterval);
+  workerInterval = null;
+  wakeUnsubscribe?.();
+  wakeUnsubscribe = null;
 }
 
 async function requeueExpiredLeases(): Promise<void> {

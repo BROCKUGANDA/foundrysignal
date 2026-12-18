@@ -54,7 +54,7 @@ Rust 1.100, Foundry 1.8.5. No Anchor/Solana CLI installed.
 | F-4 | **Medium (product)** | A brand-new account is on EXPLORER, which grants **0 research runs per month** (and no API access). The flagship AI feature is therefore unusable on the free tier, which harms onboarding ("users can actually start using this platform"). | `src/lib/domain/billing/plans.ts:32` | **Decision needed** (product): consider a small free allowance (e.g. 2 runs/month) or a one-time trial run. Recommend a trial run; not changed unilaterally. |
 | F-5 | **Medium (repo hygiene)** | A large body of in-flight work is uncommitted: 49 modified tracked files (+1,708/−302) and ~45 new paths (wallet auth, practice transfers, SAS + EVM attestations, research rooms, issuer portal, developer API + webhooks, ops tooling, 13 new test files, 7 new migrations). It is green today but not committed in coherent units, so it is one `git checkout` away from loss. | `git status` | **Fix:** commit in coherent, reviewed units once the verification below is recorded. |
 | F-6 | Low (docs) | Trading flag divergence between `docs/gate-reviews/README.md` and the operator decision in `f3cf2d1` is documented in OPERATIONS_READINESS §7 but still not reconciled in the gate-review docs themselves. | OPERATIONS_READINESS §7.3 | Update gate-review README to state the operator decision. |
-| F-7 | Low (scale) | Single-process API + worker; DB-backed queue instead of BullMQ; no separate worker process deployed. Documented, semantics tested. | KNOWN_LIMITATIONS 2 & 5 | Keep documented; the swap path exists. Not this cycle's work. |
+| F-7 | Low (scale) | Single-process API + worker; DB-backed queue instead of BullMQ; no separate worker process deployed. Documented, semantics tested. | KNOWN_LIMITATIONS 2 & 5 | Resolved this cycle (H-7): optional Redis wake channel, verified standalone worker, shared lease claims. BullMQ deliberately not adopted. |
 | F-8 | Low (observability) | No alerts for AI run failures/cost, disk, memory, provider error-rate trends; `ops:check` covers queue/billing/RPC/backup. | OPERATIONS_READINESS §5 | Extend `ops:check` with AI-run failure ratio when F-3 lands. |
 
 ### Program/contract review notes (web3 best practices)
@@ -115,12 +115,14 @@ Rust 1.100, Foundry 1.8.5. No Anchor/Solana CLI installed.
 - [x] Reconcile the trading-flag docs (F-6: `SECURITY_REVIEW.md` now states the operator decision).
 
 ### Phase E — Product decisions (needs owner input)
-- [ ] F-4 free-tier AI allowance.
+- [x] F-4 free-tier AI allowance: Explorer now includes 2 research runs per rolling 30 days.
 - [ ] Mainnet deployment of evidence registry (audit + upgrade authority).
 - [ ] Legal/accessibility/provider sign-offs listed in OPERATIONS_READINESS §2.
 
 ### Phase F — Deferred (documented, not this cycle)
-- BullMQ + separate worker process; APM/alert expansion beyond ops:check; visual regression harness.
+- [x] F-7 cross-process worker support: Redis wake channel + verified standalone worker
+      (BullMQ deliberately not adopted; the DB ledger stays the source of truth).
+- APM/alert expansion beyond ops:check; visual regression harness.
 
 ---
 
@@ -133,5 +135,8 @@ Rust 1.100, Foundry 1.8.5. No Anchor/Solana CLI installed.
 | H-3 | Windows Postgres cluster had `server_encoding=WIN1252`: history events and job error bookkeeping failed with SQLSTATE 22P05 (★, →) | `initdb` inherits the ANSI code page on Windows | `dev-db.ps1` initialises `--encoding=UTF8 --locale=C`, creates the DB from `template0 -E UTF8`, pins `client_encoding`, and refuses (or `-Force` recreates) a non-UTF8 database | golden path re-run: history entries persisted, zero 22P05 in the server log |
 | H-4 | Local cluster could be double-started into corruption | Ad-hoc `pg_ctl` invocations | `scripts/dev-db.ps1` guards a live postmaster; detached start via OS-level redirects | cluster recreated and used for the full run |
 | H-5 | Next 16 deprecation warning for `middleware` | Convention renamed to `proxy` | `src/middleware.ts` → `src/proxy.ts` with `export function proxy` | production build + live CSP header (nonce, strict-dynamic, no unsafe-eval) |
+| H-6 | Free tier could not try the flagship AI analyst at all (0 runs) | Product default, not a bug | Explorer trial allowance: 2 research runs/rolling 30 days (owner decision) | `tests/entitlements.test.ts` (Explorer resolves 2, other paid gates still 402) |
+| H-7 | Workers only polled the DB every 2s; no cross-process wake; standalone worker never verified | No Redis channel | `src/lib/jobs/wake.ts` (optional `REDIS_URL` pub/sub, poll stays the fallback), `stopWorker`, verified standalone worker process | `tests/job-wake.test.ts` against real Redis (pub/sub round trip + job runs to COMPLETED); `bun run worker` boots and stays alive |
+| H-8 | No host resource visibility in ops checks | Missing checks | `memory` + `disk-space` checks (unmeasurable is WARN, never PASS) | `tests/ops-status.test.ts` |
 
-Final regression state after all changes: `typecheck` clean · `lint` clean · **350 tests pass / 0 fail (33 files)** · production build green · Anchor 4/4 · Foundry 6/6 · golden path SMOKE COMPLETE.
+Final regression state after all changes: `typecheck` clean · `lint` clean · **354 tests pass / 1 skipped (no-Redis fallback block) / 0 fail, 34 files** · production build green · Anchor 4/4 · Foundry 6/6 · golden path SMOKE COMPLETE.

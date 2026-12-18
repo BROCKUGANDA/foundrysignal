@@ -80,6 +80,7 @@
     "framer-motion": "^12.23.2",
     "geist": "^1.9.2",
     "input-otp": "^1.4.2",
+    "ioredis": "^6.2.0",
     "lucide-react": "^0.525.0",
     "minimatch": "^11.0.8",
     "next": "^16.4.6",
