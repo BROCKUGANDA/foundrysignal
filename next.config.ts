@@ -4,7 +4,7 @@ const isProd = process.env.NODE_ENV === "production";
 
 // Security headers applied to every route (pages + API). API route handlers
 // add per-response headers too. The Content-Security-Policy is NOT set here:
-// it is emitted per-response by src/middleware.ts with a per-request nonce
+// it is emitted per-response by src/proxy.ts with a per-request nonce
 // (script-src 'nonce-…' 'strict-dynamic', no 'unsafe-inline'), so every
 // document gets a fresh nonce. Keeping a second, static CSP here would make
 // browsers enforce both policies (intersection) and break nonce'd scripts.

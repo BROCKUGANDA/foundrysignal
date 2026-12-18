@@ -25,7 +25,10 @@ services:
       retries: 5
 
   app:
-    build: .
+    build:
+      context: .
+      args:
+        DEPLOYMENT_ID: ${DEPLOYMENT_ID:-local}
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -33,7 +36,31 @@ services:
       NODE_ENV: production
       DATABASE_URL: postgresql://foundrysignal:fs_local_2026@db:5432/foundrysignal
       NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      # Set to "false" when running the worker profile so jobs are processed
+      # by exactly one process. Default keeps the single-process mode.
+      WORKER_EMBEDDED: ${WORKER_EMBEDDED:-true}
     ports: ["3000:3000"]
+    restart: unless-stopped
+
+  # Opt-in separate worker (process split):
+  #   WORKER_EMBEDDED=false docker compose --profile worker up -d
+  # The DB-backed queue uses leases, so this process and the web process can
+  # claim different jobs safely. Without the profile, the app runs it in-process.
+  worker:
+    build:
+      context: .
+      target: worker
+      args:
+        DEPLOYMENT_ID: ${DEPLOYMENT_ID:-local}
+    profiles: ["worker"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://foundrysignal:fs_local_2026@db:5432/foundrysignal
+      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      WORKER_EMBEDDED: "false"
     restart: unless-stopped
 
 volumes:

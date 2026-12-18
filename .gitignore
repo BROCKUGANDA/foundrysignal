@@ -65,3 +65,7 @@ _vc.mjs
 .zscripts/
 # local debug output (React fiber dumps etc.)
 .output.txt
+
+# Rust / Anchor build output
+target/
+.anchor/
