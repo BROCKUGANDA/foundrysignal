@@ -28,6 +28,17 @@ stated here as such rather than implied away).
 - New OAuth accounts get an unguessable random password hash (no password sign-in), an email-verified timestamp and a personal workspace. Provider client secrets are read from the server environment only.
 - Callback URLs must be registered with GitHub/Google by the operator; the capability registry reports which providers are configured.
 
+## Solana wallet sign-in (SIWS, added 2026-11-27)
+- The server builds the exact SIWS message (domain, URI, chain id, 32-hex nonce, issued-at, 5-minute expiry) and stores it with the challenge row. Verification compares the wallet's returned bytes to that stored message; a client-supplied message is only accepted when it is byte-identical.
+- The challenge is bound to one address and consumed with a conditional update (`usedAt IS NULL AND expiresAt > now`) after Ed25519 verification, so concurrent submissions cannot both win. Domain and chain id are part of the signed bytes.
+- Signatures are verified locally with WebCrypto (`@solana/kit`), with no RPC call, transaction, or fee. The raw signature is never stored.
+- TOTP accounts keep the second factor: a wallet signature issues a single-use MFA challenge and **no session**; the client must exchange it at `/api/v1/auth/mfa-verify` before any authenticated route is reachable.
+- Linking requires an authenticated session, and a LINK challenge is bound to the issuing user id. A wallet that is not linked cannot create an account: accounts remain email/password recoverable, and synthetic addresses are never used as emails.
+- One address belongs to at most one account (`WalletAccount.address` unique). Unlinking revokes wallet sign-in only; password reset and account deletion are unaffected.
+- `NEXT_PUBLIC_SITE_URL` is required in production; without it the challenge endpoint fails closed instead of trusting a Host header.
+- Audit events: `WALLET_LINKED`, `WALLET_UNLINKED`, `WALLET_SIGN_IN`.
+- Wallets with `solana:signOffchainMessage` v1 sign a standard offchain envelope (hardware wallets can display it); raw `solana:signMessage` is the fallback. A wallet with neither cannot sign in, and no transaction-signing fallback is offered for login.
+
 ## Authorization
 - Two axes: platform role (`USER`, `MODERATOR`, `PLATFORM_ADMIN`) and workspace role (`OWNER`, `ADMIN`, `ANALYST`, `VIEWER`) with rank-based enforcement (`requireWorkspaceRole`).
 - All service-layer functions receive an `AuthContext` and enforce visibility; tenant ownership is asserted with `assertTenant` on workspace-scoped resources (cross-tenant watchlist deletion found and fixed in the increment-3 review; billing checkout/portal require workspace ADMIN+).
@@ -57,7 +68,7 @@ stated here as such rather than implied away).
 ## Audit & operations
 - AuditEvent append-only log for: auth events, role changes, admin actions, evidence corrections, billing changes (checkout created, subscription synced, webhook processed), deletion requests. Admin corrections never mutate original observations. Known gap (open): audit writes are best-effort (DB failures logged, not raised) — make gate/execution audit writes transactional.
 - Dependency scanning: `bun audit` run every increment (0 critical as of 2026-11-15; remaining findings are dev-toolchain DoS classes or no-fix-yet with unreachable paths); automated scanning configured in CI (production).
-- Incident runbook placeholders in docs/runbooks (auth compromise, provider outage, data corruption, AI failure).
+- Incident runbooks in docs/runbooks/ (auth compromise, provider outage, data corruption, AI failure), plus the first-five-minutes checklist.
 
 
 ## Trading execution governance (added increment 2, hardened increment 3)
@@ -70,6 +81,6 @@ Swap execution is protected by three independent, stacked conditions — every o
 
 While gated: `POST /api/v1/trading/execute` is a hard no-op returning 403 `EXECUTION_GATED` with the full readiness payload; order *intents* (real Jupiter quotes persisted as records) are allowed and never sent to any execution provider.
 
-Execution-path integrity (increment 3): intents are consumable only once via an atomic conditional claim (`ORDER_INTENT`+`GATED_EXECUTION_DISABLED` → `SWAP`+`SUBMITTED`); consumed/failed intents and expired quotes are rejected before any provider call. Open pre-enablement conditions (security review F-3/F-19): signed-transaction content binding (decode + verify mints/amount/slippage/signer against the intent) and a live `/order` drill.
+Execution-path integrity (increment 3): intents are consumable only once via an atomic conditional claim (`ORDER_INTENT`+`GATED_EXECUTION_DISABLED` → `SWAP`+`SUBMITTED`); consumed/failed intents and expired quotes are rejected before any provider call. Pre-enablement conditions (security review F-3/F-19): the execute route decodes the submitted wire transaction and requires its fee payer/signer to be the requested wallet. A landed swap is marked CONFIRMED (and charged) only when its token balance deltas match the stored intent — no more input spent than quoted, at least the slippage-adjusted output received, and no unexpected token outflow (`src/lib/domain/trading/binding.ts`). Pre-flight simulation of the signed swap and a live `/order` drill remain open.
 
 Platform admin is grantable only via `ADMIN_BOOTSTRAP_EMAIL` at server boot (audited) — there is no self-service escalation.

@@ -1,5 +1,7 @@
+# Security contact for FoundrySignal (RFC 9116).
+# Renewed manually; check Expires before relying on this file.
 Contact: mailto:security@foundrysignal.aiazimara.com
-Expires: 2027-11-17T00:00:00.000Z
+Expires: 2027-12-31T23:59:59.000Z
 Preferred-Languages: en
 Canonical: https://foundrysignal.aiazimara.com/.well-known/security.txt
 Policy: https://foundrysignal.aiazimara.com/security-disclosure

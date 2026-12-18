@@ -39,12 +39,17 @@ Deploy workflow order (`.github/workflows/deploy.yml`): materialise env → inst
 | 9 | Admin bootstrap | `ADMIN_BOOTSTRAP_EMAIL` promotes an existing account once at boot, audited | Operator |
 | 10 | OAuth callbacks registered | Code complete; callbacks must be registered with GitHub and Google and one live sign-in performed | Operator |
 | 11 | Email sender verified | `RESEND_API_KEY` + `EMAIL_FROM` required; without them verification mail is honestly reported undelivered | Operator |
-| 12 | USDC payout wallet | `PAYOUT_WALLET`, `USDC_MINT`, `SOLANA_RPC_URL` required; billing check fails deploy when absent | Operator |
+| 12 | USDC payout wallet | `PAYOUT_WALLET`, `USDC_MINT`, `SOLANA_RPC_URL` required; billing check fails deploy when absent. Run `bun run check:solana-mainnet` before cutover — see `docs/SOLANA_MAINNET_READINESS.md` | Operator |
 | 13 | GitHub collector token | `COLLECTOR_GITHUB_TOKEN` required for repository depth; otherwise honest `RATE_LIMITED` | Operator |
 | 14 | Helius | Optional; without it onchain reads fall back to public RPC | Operator |
 | 15 | Legal sign-off | Seven items open — see `docs/COMMERCIALIZATION_LEGAL_PACK.md` | Counsel / Operator |
 | 16 | Accessibility audit | No independent WCAG 2.2 AA audit — see `/accessibility` and the legal pack | Auditor |
 | 17 | Trading release gates | Four gates and kill switch; `TRADING_ENABLED=true` in deploy by explicit operator decision — see §7 | Operator |
+| 18 | Solana wallet sign-in (SIWS) | Code + migration complete; requires `NEXT_PUBLIC_SITE_URL` and one linked wallet for an end-to-end check. Run `bun run check:solana-mainnet` before cutover | Operator |
+| 19 | Practice clusters (devnet/testnet) | Isolated from billing and production data; requires dedicated devnet/testnet RPC keys and faucet-funded test wallets. `bun run check:networks` probes all three clusters | Operator |
+| 20 | Solana evidence registry | Anchor program in `programs/evidence-registry`; `cargo test` green, deployment not performed. Mainnet deploy needs audit + upgrade-authority decision | Engineering / Operator |
+| 21 | EVM evidence mirror (optional) | Foundry contract in `contracts/evm`; 6 tests green, not deployed. Skip if EVM attestations are not a product requirement | Engineering / Operator |
+| 22 | RPC provider split | Helius primary + Alchemy fallback recommended, separate keys, never in `NEXT_PUBLIC_*`. Set `SOLANA_RPC_PROVIDER`/`SOLANA_RPC_FALLBACK_PROVIDER` so readiness can warn on a shared vendor | Operator |
 
 ---
 
@@ -76,8 +81,13 @@ Secrets referenced by `.github/workflows/deploy.yml` (names only, never values):
 
 `DATABASE_URL`, `NEXT_PUBLIC_SITE_URL`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`,
 `ADMIN_BOOTSTRAP_EMAIL`, `EMAIL_FROM`, `RESEND_API_KEY`,
-`COLLECTOR_GITHUB_TOKEN`, `SOLANA_RPC_URL`, `HELIUS_API_KEY`, `PAYOUT_WALLET`,
-`PAYOUT_WALLET_EVM`, `BILLING_PROVIDER`, `TRADING_ENABLED`.
+`COLLECTOR_GITHUB_TOKEN`, `SOLANA_RPC_URL`, `SOLANA_RPC_FALLBACK_URL`,
+`SOLANA_RPC_PROVIDER`, `SOLANA_RPC_FALLBACK_PROVIDER`,
+`SOLANA_DEVNET_RPC_URL`, `SOLANA_TESTNET_RPC_URL`,
+`SOLANA_CLUSTER`, `SOLANA_MAX_PRIORITY_FEE_MICROLAMPORTS`, `HELIUS_API_KEY`, `PAYOUT_WALLET`,
+`PAYOUT_WALLET_EVM`, `BILLING_PROVIDER`, `TRADING_ENABLED`,
+`EVIDENCE_REGISTRY_PROGRAM_ID`, `EVM_RPC_URL`, `EVM_CHAIN_ID`,
+`EVM_EVIDENCE_REGISTRY_ADDRESS`, `BACKUP_STATUS_FILE`, `OPS_ALERT_WEBHOOK_URL`.
 
 Rotation order (lowest blast radius first):
 
@@ -97,24 +107,54 @@ env file with mode 0600 and restart the service.
 ## 5. Monitoring and incident response
 
 **Available endpoints:** `/api/v1/health`, `/api/v1/capabilities` (public),
-`/api/v1/providers` and the admin overview (authenticated). Structured JSON logs
-include request, job, provider and audit events.
+`/api/v1/providers`, `/api/v1/ops/status` and the admin overview
+(authenticated). Structured JSON logs include request, job, provider and audit
+events.
 
-**Not monitored today:** queue depth, dead-letter count, oldest job age, billing
-watcher lag, unconfirmed checkout intents, `TransactionRecord` UNCERTAIN
-outcomes, AI run cost/failure rate, disk usage, backup freshness.
+**Ops status** (`GET /api/v1/ops/status`, admin, 15-second cache, `?fresh=1`)
+and `bun run ops:check` evaluate:
+
+| Check | Threshold | Action |
+| --- | --- | --- |
+| `db-reachable` / `db-latency` | query fails / >750ms | FAIL / WARN |
+| `queue-dead-letters` | any `DEAD` job | FAIL |
+| `queue-age` | oldest queued >10m / >60m | WARN / FAIL |
+| `billing-stuck` | pending intent >30m | WARN |
+| `trading-uncertain` | any `UNCERTAIN` record | WARN |
+| `attestations-stale` | PREPARED/SUBMITTED >15m | WARN |
+| `backup-fresh` | no marker / >26h / failed after success | FAIL in production, WARN in development |
+| `rpc-mainnet` | unhealthy / >2500ms | FAIL / WARN |
+| `solana-program` | configured but missing/not executable | FAIL; unset is WARN |
+| `evm-contract` | configured but no bytecode | FAIL; unset is WARN |
+| `process-uptime` | <120s | WARN (recent restart) |
+
+`scripts/backup-postgres.mjs` writes `BACKUP_STATUS_FILE`
+(default `/mnt/data/backups/foundrysignal/last-backup.json`) on success and
+failure, so backup freshness is evidence rather than an assumption. Run the
+check from cron/systemd every few minutes and set `OPS_ALERT_WEBHOOK_URL` to a
+Slack/Discord webhook; a FAIL posts and exits 1.
+
+RPC percentiles: `bun run bench:rpc 50` samples the primary and fallback. This
+is a point-in-time sample, not an APM; trend it or use the provider's p95/p99.
+
+**Still not monitored by the app:** AI run cost/failure rate, disk usage,
+process memory, provider error-rate trends, and queue latency histograms.
+These require host/APM metrics or additional counters.
 
 **Minimal alert set to add before public traffic:**
 
 | Alert | Condition | Why |
 | --- | --- | --- |
 | API down | `/api/v1/health` non-200 for 2 minutes | Basic availability |
-| Dead letters growing | `JobRecord.status=DEAD` count increases in 15 minutes | Collector pipeline silently failing |
-| Job age | Oldest pending job > 10 minutes | Worker stalled |
+| Ops check FAIL | `ops:check` exits 1 (webhook) | Covers dead letters, queue age, RPC, backup, program drift |
 | Checkout stuck | Pending intent older than 30 minutes | Watcher or settlement failure |
 | Trading uncertain | Any `TransactionRecord` status `UNCERTAIN` | Requires manual reconciliation |
-| Backup freshness | No successful backup in 26 hours | Data-loss risk |
 | Disk / DB connections | Host or database thresholds | Capacity |
+| Practice RPC degraded | devnet/testnet probe fails | Low severity: practice only, must **not** page as production |
+
+Suggested schedule: `*/5 * * * * cd /home/ubuntu/ai-azimara-foundrysignal && bun run ops:check`
+with `OPS_ALERT_WEBHOOK_URL` in the environment. Do not run it from the web
+process; a hung process cannot report its own hang.
 
 **Incident path:** acknowledge in the incident channel, capture the audit trail
 and job records, engage the kill switch for trading (`PATCH /api/v1/admin/trading-gates`)
@@ -138,6 +178,13 @@ Commands that exist in the repository:
 | MFA flow | `bun scripts/smoke-mfa.ts` | running server, `MFA_ENCRYPTION_KEY` |
 | OAuth routes | `bun scripts/smoke-oauth.ts` | running server; provider credentials for live sign-in |
 | Checkout atomicity | `bun scripts/verify-checkout-atomic.ts` | isolated PostgreSQL, mocked RPC |
+| Network probes | `bun run check:networks` | network access; no keys required for public endpoints |
+| Solana readiness | `bun run check:solana-mainnet` | RPC + payout env |
+| Ops status | `bun run ops:check` | database, RPC, optional backup marker |
+| RPC percentiles | `bun run bench:rpc 50` | RPC URLs |
+| Solana program | `cargo check -p evidence-registry && cargo test -p evidence-registry` | Rust toolchain (no Solana CLI needed for these checks) |
+| EVM contract | `cd contracts/evm && forge test` (use Foundry's `forge.exe` if a Node `forge` shim shadows it) | Foundry |
+| Practice transfers | `GET/POST /api/v1/practice/transfers`, submit route | authenticated session, devnet/testnet RPC, wallet |
 | Targeted checkout/role/theme | `bun test tests/checkout-chain-proof.test.ts` | none (mocked) |
 | Routes | `GET /`, `/pricing`, `/terms`, `/accessibility`, `/api/v1/health`, `/api/v1/capabilities` | running server |
 
@@ -183,6 +230,14 @@ independent accessibility audit.
    after every deploy.
 8. **Release-gate sign-off remains human.** Machine evidence packages exist in
    `docs/gate-reviews/`; counsel, security, provider and product decisions do not.
+9. **Programs are not deployed.** The Anchor program and Foundry mirror compile
+   and pass their unit tests, but no cluster has a program id. Attestation APIs
+   fail closed with `CONFIGURATION_REQUIRED` until `EVIDENCE_REGISTRY_PROGRAM_ID`
+   (and optionally the EVM env trio) is set. Mainnet deployment also needs an
+   audit and an explicit upgrade-authority decision.
+10. **Anchor/Solana CLIs are not installed on this workstation.** `cargo
+    check/test` verifies the Rust code on the host, but `anchor build`/`anchor
+    deploy` and a local validator run were not executed here.
 
 ---
 

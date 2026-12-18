@@ -1,6 +1,6 @@
 # SECURITY_REVIEW — evidence package (machine phase complete)
 
-**Gate state:** NOT_STARTED · **Kill switch:** ENGAGED · **TRADING_ENABLED:** unset
+**Gate state:** NOT_STARTED · **Kill switch:** ENGAGED · **TRADING_ENABLED:** armed in deploy by explicit operator decision (`f3cf2d1`); execution stays blocked until all gates are APPROVED and the kill switch is CLEAR
 **Machine review completed:** 2026-11-15 · **Human sign-off:** REQUIRED (block below not signed)
 
 ## 1. Scope reviewed

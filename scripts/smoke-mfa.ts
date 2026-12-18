@@ -2,6 +2,7 @@
  *  Usage: bun scripts/smoke-mfa.ts [baseUrl]
  *  Requires MFA_ENCRYPTION_KEY set in the server environment. No mock data. */
 import { totpAt } from "../src/lib/auth/totp";
+import { TERMS_VERSION } from "../src/lib/contracts/terms";
 
 const base = process.argv[2] ?? "http://127.0.0.1:3000";
 const email = `mfa-smoke-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@test.local`;
@@ -33,7 +34,7 @@ function check(label: string, condition: boolean, detail?: unknown) {
 const unauth = await call("/api/v1/account/mfa", "GET", undefined, false);
 check("unauthenticated MFA status is 401", unauth.status === 401, unauth.status);
 
-const registered = await call("/api/v1/auth/register", "POST", { email, password }, false);
+const registered = await call("/api/v1/auth/register", "POST", { email, password, acceptTerms: true, termsVersion: TERMS_VERSION }, false);
 check("registration succeeds", registered.status === 200, registered.json);
 cookie = registered.newCookie;
 check("registration sets an HttpOnly session", cookie.length > 0, cookie);

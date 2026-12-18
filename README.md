@@ -23,30 +23,29 @@ docker run -d --name fs-pg -e POSTGRES_PASSWORD=fs_local_2026 \
 # .env: DATABASE_URL=postgresql://foundrysignal:fs_local_2026@127.0.0.1:5433/foundrysignal
 bun x prisma migrate deploy
 bun run dev            # http://localhost:3000
-bun run test           # 244 unit/integration tests (bun test --isolate)
+bun run test           # 350 unit/integration tests (bun test --isolate)
 bash scripts/smoke-golden-path.sh   # full E2E golden path incl. trading gates + pricing
 ```
 
 ### Local verification database
 
 If the configured `DATABASE_URL` is unreachable, provision an isolated local
-PostgreSQL cluster (Windows, PostgreSQL 17 already installed), then point `.env`
-at it and apply migrations:
+PostgreSQL cluster (Windows, PostgreSQL 17 installed), then point `.env` at it
+and apply migrations. The lifecycle is scripted and idempotent:
 
 ```powershell
-$bin='C:\Program Files\PostgreSQL\17\bin'
-$data='C:\Users\HP\AppData\Local\Temp\opencode\fs-pgdata'
-$pw='FsLocalVerify2026'
-$pwfile='C:\Users\HP\AppData\Local\Temp\opencode\fs-pgpw.txt'
-Set-Content -NoNewline -Encoding ascii $pwfile $pw
-& "$bin\initdb.exe" -D $data -U foundrysignal -A scram-sha-256 --pwfile=$pwfile
-Remove-Item $pwfile
-& "$bin\pg_ctl.exe" -D $data -l 'C:\Users\HP\AppData\Local\Temp\opencode\fs-pg.log' -o '-p 55433' -w start
-$env:PGPASSWORD=$pw
-& "$bin\createdb.exe" -h 127.0.0.1 -p 55433 -U foundrysignal foundrysignal
-# .env: DATABASE_URL=postgresql://foundrysignal:FsLocalVerify2026@127.0.0.1:55433/foundrysignal
+pwsh scripts/dev-db.ps1 ensure      # init if missing, start, create DB, pin UTF-8
 bun x prisma migrate deploy
+pwsh scripts/dev-db.ps1 status      # data dir / server state
+pwsh scripts/dev-db.ps1 stop        # fast shutdown
 ```
+
+`dev-db.ps1 init` refuses to overwrite a non-empty data directory unless
+`-Force` is passed, and `start` refuses to launch a second postmaster on the
+same data directory (two servers sharing one data dir corrupted a cluster once).
+The script reads credentials from `.env` `DATABASE_URL` and pins the database
+`client_encoding` to UTF8 (the Windows ANSI default cannot store non-ASCII
+summaries and caused SQLSTATE 22P05 write failures).
 
 This cluster is temporary (temp folder) — it must be recreated after a machine
 restart. Never use these local credentials anywhere but localhost.
