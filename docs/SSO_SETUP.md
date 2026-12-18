@@ -49,9 +49,14 @@ set, and the sign-in page then shows **Single sign-on (SSO)**.
 3. Confirm the user lands signed in, the membership exists in the configured
    workspace, and `AUTH_SSO_SIGNIN` / `AUTH_SSO_REGISTER` appears in the audit log.
 
-## 5. Not included
+## 5. SCIM provisioning and what is not included
 
-- **SAML** (OIDC only).
-- **SCIM** user/group provisioning: users are provisioned just-in-time on first
-  sign-in; deprovisioning relies on disabling the account at the IdP plus the
-  platform's own session revocation.
+- **SCIM 2.0 Users provisioning is available** at `/api/v1/scim/v2/Users`
+  (GET list with `userName eq` filter, POST create, GET/PATCH/PUT/DELETE by id).
+  Authenticate with `Authorization: Bearer $SCIM_TOKEN`. New users join
+  `SSO_DEFAULT_WORKSPACE_ID` (role `SSO_DEFAULT_ROLE`, default ANALYST).
+  `active=false` and DELETE **suspend** the account and revoke its sessions;
+  research records are never destroyed by an IdP.
+- **SAML** is not supported (OIDC only).
+- **SCIM Groups** are not supported: role changes are made in the workspace,
+  and deprovisioning is driven by the IdP disabling the user.
