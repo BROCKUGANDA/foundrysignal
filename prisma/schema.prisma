@@ -39,6 +39,110 @@ model User {
   apiKeys      ApiKey[]
   invitations  MembershipInvitation[]
   mfaCredentials MfaCredential[]
+  walletAccounts WalletAccount[]
+  practiceTransactions PracticeTransaction[]
+  attestations OnchainAttestation[]
+  roomMemberships ResearchRoomMember[]
+  roomMessages ResearchRoomMessage[]
+}
+
+/**
+ * A Solana address whose owner proved control by signing a server-issued
+ * SIWS challenge. One wallet can be linked to exactly one account; an account
+ * may link several wallets. Wallets are an additional sign-in method, never a
+ * replacement for the account's email/password recovery path.
+ */
+model WalletAccount {
+  id         String    @id @default(cuid())
+  address    String    @unique // base58 Solana address, case-sensitive
+  userId     String
+  label      String?
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/**
+ * Single-use SIWS challenge. The exact message the wallet must sign is stored
+ * server-side; verification compares the returned bytes to this message and
+ * never trusts a client-supplied copy. `usedAt` is the replay guard.
+ */
+model WalletChallenge {
+  id        String    @id @default(cuid())
+  nonce     String    @unique // 32 hex chars (SIWS requires >= 8 alphanumeric)
+  address   String // base58 address the challenge was issued for
+  domain    String
+  uri       String
+  chainId   String
+  message   String
+  purpose   String // SIGN_IN | LINK
+  userId    String? // set for LINK challenges issued to a signed-in account
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([expiresAt])
+}
+
+/**
+ * A practice transfer on devnet/testnet. The server only builds the unsigned
+ * message and submits the wallet-signed bytes; it never holds a key. Rows are
+ * records of intent and outcome, not a source of truth (the chain is).
+ */
+model PracticeTransaction {
+  id                  String   @id @default(cuid())
+  userId              String
+  network             String // devnet | testnet (never mainnet-beta)
+  wallet              String
+  destination         String
+  lamports            BigInt
+  status              String   @default("PREPARED") // PREPARED | SUBMITTED | CONFIRMED | FAILED | EXPIRED
+  signature           String?
+  blockhash           String
+  lastValidBlockHeight BigInt
+  error               String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([signature])
+}
+
+/**
+ * An attestation intent/submission for a report or evidence digest. `chain`
+ * distinguishes Solana program PDAs from EVM contract calls. The local row
+ * records what was submitted; verification reads the chain.
+ */
+model OnchainAttestation {
+  id                 String   @id @default(cuid())
+  userId             String
+  chain              String // SOLANA | EVM
+  network            String // mainnet-beta | devnet | testnet | eip155:<id>
+  programId          String?
+  wallet             String
+  digest             String // 0x-prefixed 32-byte hex
+  kind               Int
+  uriHash            String
+  attestationAddress String?
+  signature          String?
+  // Blockhash data from prepare, persisted so confirmation can detect expiry.
+  blockhash          String?
+  lastValidBlockHeight BigInt?
+  // SAS binding: attestation = PDA(credential, schema, nonce); expiry is the
+  // attestation's onchain validity window (unix seconds in the instruction).
+  nonce              String?
+  expiry             DateTime?
+  status             String   @default("PREPARED") // PREPARED | SUBMITTED | CONFIRMED | FAILED | EXPIRED | UNCERTAIN
+  error              String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([digest])
 }
 
 model Session {
@@ -132,6 +236,7 @@ model Workspace {
   disputes       DisputeRecord[]
   notes          WorkspaceNote[]
   invitations    MembershipInvitation[]
+  rooms          ResearchRoom[]
 }
 
 model Membership {
@@ -243,6 +348,7 @@ model Venture {
   alerts          Alert[]
   historyEvents   VentureHistoryEvent[]
   workspaceNotes  WorkspaceNote[]
+  roomCollections ResearchRoomVenture[]
 }
 
 model VentureIdentity {
@@ -527,6 +633,58 @@ model DisputeRecord {
   venture     Venture?   @relation(fields: [ventureId], references: [id])
 }
 
+// ─── Issuer portal ────────────────────────────────────────────────────
+// An issuer (founder) claims a venture and submits company information.
+// Submitted fields enter a review queue: APPROVED data updates the venture,
+// everything else stays visible in the history. Issuer statements never
+// outrank independent source observations and payment plays no part in
+// approval.
+
+model IssuerApplication {
+  id              String   @id @default(cuid())
+  ventureId       String
+  userId          String
+  // Representative's stated role at the company (e.g. "CEO").
+  role            String?
+  // Why the applicant represents this venture; reviewed by a moderator.
+  justification   String
+  // Optional proof URL (official site team page, company domain email shown
+  // by admin review, signed message). Never treated as conclusive alone.
+  proofUrl        String?
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED | REVOKED
+  reviewerId      String?
+  reviewNote      String?
+  reviewedAt      DateTime?
+  createdAt       DateTime @default(now())
+
+  submissions     IssuerSubmission[]
+
+  @@unique([ventureId, userId])
+  @@index([status])
+  @@index([userId])
+}
+
+model IssuerSubmission {
+  id              String   @id @default(cuid())
+  applicationId   String
+  // Structured field update: one JSON object of proposed venture fields
+  // (tagline, description, website, xHandle, mint, …) validated server-side.
+  fieldsJson      String
+  // Free-text context or response to a research issue.
+  message         String?
+  kind            String   @default("PROFILE_UPDATE") // PROFILE_UPDATE | CORRECTION | RESPONSE
+  // The dispute this submission answers, when kind = RESPONSE.
+  disputeId       String?
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewerId      String?
+  reviewNote      String?
+  reviewedAt      DateTime?
+  createdAt       DateTime @default(now())
+  application     IssuerApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, status])
+}
+
 // ─── Onchain & market ─────────────────────────────────────────────────
 
 model TokenAsset {
@@ -631,6 +789,91 @@ model ResearchReport {
   user        User?    @relation(fields: [createdById], references: [id])
 }
 
+// ─── Research rooms (team collaboration) ──────────────────────────────
+// A room is a workspace-scoped collaboration space: shared venture
+// collections, discussion, and an assignment/approval trail for reports.
+// Room access is membership-scoped (never the whole workspace), so a member
+// of one room cannot read another room's notes or documents.
+
+model ResearchRoom {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  createdById String
+  archivedAt  DateTime?
+  createdAt   DateTime @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  members     ResearchRoomMember[]
+  collection  ResearchRoomVenture[]
+  messages    ResearchRoomMessage[]
+  assignments ResearchAssignment[]
+
+  @@index([workspaceId, archivedAt])
+}
+
+model ResearchRoomMember {
+  id        String   @id @default(cuid())
+  roomId    String
+  userId    String
+  role      String   @default("MEMBER") // OWNER | REVIEWER | MEMBER | VIEWER
+  addedById String?
+  createdAt DateTime @default(now())
+  room      ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+model ResearchRoomVenture {
+  id        String   @id @default(cuid())
+  roomId    String
+  ventureId String
+  addedById String?
+  createdAt DateTime @default(now())
+  room      ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  venture   Venture    @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, ventureId])
+}
+
+model ResearchRoomMessage {
+  id        String   @id @default(cuid())
+  roomId    String
+  userId    String
+  body      String
+  // Optional evidence/venture context this note is attached to.
+  ventureId String?
+  createdAt DateTime @default(now())
+  room      ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+}
+
+// A research task or report approval assigned inside a room.
+model ResearchAssignment {
+  id          String   @id @default(cuid())
+  roomId      String
+  title       String
+  detail      String?
+  ventureId   String?
+  reportId    String?
+  assigneeId  String?
+  createdById String
+  // OPEN → IN_PROGRESS → SUBMITTED → APPROVED | CHANGES_REQUESTED
+  status      String   @default("OPEN")
+  dueAt       DateTime?
+  resolutionNote String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  room        ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, status])
+  @@index([assigneeId, status])
+}
+
 // ─── Engagement & commerce ────────────────────────────────────────────
 
 model Watchlist {
@@ -723,6 +966,7 @@ model TransactionRecord {
   quoteExpiresAt DateTime?
   signature   String?
   failureReason String?
+  feeBps      Int?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -793,26 +1037,76 @@ model CryptoPaymentIntent {
 model ApiKey {
   id          String   @id @default(cuid())
   userId      String
+  // The workspace whose plan governs this key's monthly quota. Null for keys
+  // minted before workspace-scoped metering; those fall back to the user's
+  // first membership at verification time.
+  workspaceId String?
   name        String
   prefix      String
   keyHash     String   @unique
   scopes      String   @default("read:ventures")
+  // Monthly request cap snapshotted from the workspace plan when the key is
+  // created or rotated (-1 = unlimited). Checked against ApiUsage count.
+  monthlyQuota Int     @default(1000)
   lastUsedAt  DateTime?
   revokedAt   DateTime?
   createdAt   DateTime @default(now())
   user        User     @relation(fields: [userId], references: [id])
 
   usage       ApiUsage[]
+
+  @@index([workspaceId])
 }
 
 model ApiUsage {
   id        String   @id @default(cuid())
   apiKeyId  String
   endpoint  String
+  status    Int      @default(200)
   createdAt DateTime @default(now())
   apiKey    ApiKey   @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
 
   @@index([apiKeyId, createdAt])
+}
+
+// Outbound webhooks: a workspace registers endpoints, subscribes to event
+// kinds and receives signed POSTs (X-FoundrySignal-Signature: HMAC-SHA256 of
+// "<timestamp>.<raw body>" with the endpoint secret).
+model WebhookEndpoint {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  url           String
+  description   String?
+  secret        String   // per-endpoint signing secret (whsec_…); shown once at creation
+  eventKinds    String   @default("[]") // JSON array of subscribed kinds; [] = all
+  active        Boolean  @default(true)
+  failureCount  Int      @default(0)
+  disabledAt    DateTime?
+  lastSuccessAt DateTime?
+  lastFailureAt DateTime?
+  createdAt     DateTime @default(now())
+  deliveries    WebhookDelivery[]
+
+  @@index([workspaceId, active])
+}
+
+model WebhookDelivery {
+  id             String   @id @default(cuid())
+  endpointId     String
+  eventId        String   @unique // idempotency: one delivery row per event per endpoint
+  eventKind      String
+  payloadJson    String
+  status         String   @default("PENDING") // PENDING | DELIVERED | FAILED | DEAD
+  attempts       Int      @default(0)
+  responseStatus Int?
+  lastError      String?
+  nextAttemptAt  DateTime @default(now())
+  deliveredAt    DateTime?
+  createdAt      DateTime @default(now())
+  endpoint       WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, createdAt])
 }
 
 // ─── Jobs ─────────────────────────────────────────────────────────────
