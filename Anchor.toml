@@ -1,0 +1,27 @@
+[toolchain]
+anchor_version = "0.32.3"
+
+[features]
+resolution = true
+skip-lint = false
+
+# Placeholder ids: run `anchor keys sync` after generating the program keypair,
+# then replace these with the real ids for each cluster. Never commit keypairs.
+[programs.localnet]
+evidence_registry = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+
+[programs.devnet]
+evidence_registry = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+
+[programs.testnet]
+evidence_registry = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+
+[programs.mainnet]
+evidence_registry = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[workspace]
+members = ["programs/evidence-registry"]
