@@ -4,6 +4,7 @@
 // validation against retrieved evidence. No invented sources or facts.
 
 import { getAiProvider } from "@/lib/providers/ai";
+import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 import { db } from "@/lib/db";
 import { enqueue } from "@/lib/jobs/queue";
 
@@ -291,6 +292,14 @@ export async function executeResearchRun(runId: string): Promise<void> {
         createdById: run.userId,
       },
     });
+
+    // Best-effort workspace notification; delivery problems never fail the run.
+    void emitWebhookEvent(run.workspaceId, "report.published", {
+      reportId: report.id,
+      runId,
+      ventureId: run.ventureId,
+      validationStatus: report.validationStatus,
+    }).catch(() => undefined);
 
     await db.researchRun.update({
       where: { id: runId },
