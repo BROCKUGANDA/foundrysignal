@@ -7,6 +7,7 @@ import { registerJob, enqueue } from "@/lib/jobs/queue";
 import { GithubAdapter } from "@/lib/providers/github";
 import { collectWebsite } from "@/lib/providers/website";
 import { SolanaAdapter, isValidSolanaAddress } from "@/lib/providers/solana";
+import { classifyTokenAsset } from "@/lib/solana/asset-class";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
 import { ProviderError } from "@/lib/providers/framework";
@@ -320,10 +321,16 @@ registerJob("collect_solana_mint", async (ctx) => {
   ctx.log("collecting solana mint", { mint });
 
   const info = await solana.getMintInfo(mint);
+  // Canonical stablecoin identity (by mint) fills the display symbol/name that
+  // price APIs do not provide. Unknown mints are left untouched, never guessed.
+  const assetProfile = classifyTokenAsset({ mint, extensions: info.extensions });
+  const knownLabel = assetProfile.knownSymbol
+    ? { symbol: assetProfile.knownSymbol, name: assetProfile.knownName }
+    : {};
   const tokenAsset = await db.tokenAsset.upsert({
     where: { mint },
-    create: { ventureId, mint, decimals: info.decimals, supply: info.supply, mintAuthority: info.mintAuthority, freezeAuthority: info.freezeAuthority, association: "CLAIMED", extensionsJson: JSON.stringify(info.extensions) },
-    update: { decimals: info.decimals, supply: info.supply, mintAuthority: info.mintAuthority, freezeAuthority: info.freezeAuthority, extensionsJson: JSON.stringify(info.extensions) },
+    create: { ventureId, mint, decimals: info.decimals, supply: info.supply, mintAuthority: info.mintAuthority, freezeAuthority: info.freezeAuthority, association: "CLAIMED", extensionsJson: JSON.stringify(info.extensions), ...knownLabel },
+    update: { decimals: info.decimals, supply: info.supply, mintAuthority: info.mintAuthority, freezeAuthority: info.freezeAuthority, extensionsJson: JSON.stringify(info.extensions), ...knownLabel },
   });
 
   await db.onchainObservation.create({
