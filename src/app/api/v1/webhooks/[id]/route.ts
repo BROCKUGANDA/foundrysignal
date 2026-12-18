@@ -1,0 +1,32 @@
+import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
+import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
+import { db } from "@/lib/db";
+import { recordAudit } from "@/lib/domain/shared/audit";
+
+/**
+ * One webhook endpoint: DELETE disables it (?purge=true removes the row and its
+ * delivery history). Tenant guard: the endpoint must belong to the caller's
+ * workspace even when its id is guessed. Admin-only.
+ */
+export const DELETE = handler(async ({ req, requestId }) => {
+  const ctx = await requireAuth();
+  requireWorkspaceRole(ctx, "ADMIN");
+  const id = req.nextUrl.pathname.split("/")[5]; // /api/v1/webhooks/{id}
+  const endpoint = id ? await db.webhookEndpoint.findUnique({ where: { id } }) : null;
+  if (!endpoint || endpoint.workspaceId !== ctx.workspaceId) {
+    throw new ApiHttpError("NOT_FOUND", "Webhook endpoint not found.", false);
+  }
+  if (req.nextUrl.searchParams.get("purge") === "true") {
+    await db.webhookEndpoint.delete({ where: { id: endpoint.id } });
+  } else {
+    await db.webhookEndpoint.update({ where: { id: endpoint.id }, data: { active: false, disabledAt: new Date() } });
+  }
+  await recordAudit({
+    actorId: ctx.userId,
+    action: "WEBHOOK_ENDPOINT_DELETED",
+    targetType: "WebhookEndpoint",
+    targetId: endpoint.id,
+    summary: `Webhook endpoint ${endpoint.url} removed`,
+  });
+  return { payload: ok({ id: endpoint.id, removed: true }, requestId) };
+});
