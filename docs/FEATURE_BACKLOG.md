@@ -34,7 +34,7 @@ alone.
 - [x] Multi-cluster profiles (mainnet / devnet / testnet) with practice isolation
 - [x] Wallet Standard connection and SIWS sign-in
 - [x] Jupiter quote preview and gated order intents
-- [ ] Holder-distribution collection via indexed provider
+- [x] Holder-distribution collection via indexed provider
 - [ ] Liquidity-pool discovery across DEXs
 - [ ] Token authority change alerts
 - [ ] Trading execution *(external: four human review gates)*
@@ -51,13 +51,13 @@ alone.
 - [x] Research rooms with assignments, activity and members
 - [ ] Room comment threads with mentions
 - [ ] Approval workflow on shared reports
-- [ ] Diff view between report versions
+- [x] Diff view between report versions (API; UI pending)
 
 ## F. Enterprise identity and governance
 - [x] TOTP MFA, OAuth sign-in, SIWS wallet sign-in
 - [x] OIDC SSO with local id_token verification, domain allowlist, JIT provisioning
 - [x] Platform audit-log export (JSON/CSV)
-- [ ] SCIM user/group provisioning
+- [x] SCIM user provisioning (Users resource; Groups not supported)
 - [ ] SAML SSO
 - [ ] Workspace-scoped audit export (needs workspace scoping on AuditEvent)
 - [ ] Data residency options *(external: infrastructure)*
@@ -90,7 +90,7 @@ alone.
 - [x] Developer API keys with scopes, metering and quotas
 - [x] Signed outbound webhooks with retries and dead-letter
 - [x] Explorer AI trial (2 runs / 30 days)
-- [ ] Seat management UI for team plans
+- [~] Seat management: enforcement on invites + seat-usage API (UI pending)
 - [ ] Usage dashboards per API key
 - [ ] Invoicing for enterprise deals *(external)*
 - [ ] Public research publication program
