@@ -3,7 +3,7 @@
 // prompt-injection stripping + delimiter isolation + server-side citation
 // validation against retrieved evidence. No invented sources or facts.
 
-import ZAI from "z-ai-web-dev-sdk";
+import { getAiProvider } from "@/lib/providers/ai";
 import { db } from "@/lib/db";
 import { enqueue } from "@/lib/jobs/queue";
 
@@ -217,16 +217,14 @@ export async function executeResearchRun(runId: string): Promise<void> {
     const evidence = await retrieveEvidence(run.ventureId);
     const { system, user } = buildGroundedPrompt(run.question, evidence);
 
-    const zai = await ZAI.create();
-    const completion = await zai.chat.completions.create({
-      messages: [
+    const ai = getAiProvider();
+    const raw = (
+      await ai.complete([
         { role: "assistant", content: system },
         { role: "user", content: user },
-      ],
-      thinking: { type: "disabled" },
-    });
-    const raw = completion.choices[0]?.message?.content ?? "";
-    if (!raw.trim()) throw new Error("Empty model response");
+      ])
+    ).trim();
+    if (!raw) throw new Error("Empty model response");
 
     const parsed = safeParseReportJson(raw);
     if (!parsed?.sections || !Array.isArray(parsed.sections)) {

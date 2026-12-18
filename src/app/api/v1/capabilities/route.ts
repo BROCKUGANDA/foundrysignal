@@ -1,6 +1,7 @@
 import { handler, ok } from "@/lib/contracts/http";
 import { getTradingReadiness } from "@/lib/domain/trading/gates";
 import { getCheckoutConfig } from "@/lib/domain/billing/crypto";
+import { isAiConfigured } from "@/lib/providers/ai";
 import { db } from "@/lib/db";
 import { resolveSession } from "@/lib/auth/session";
 
@@ -61,7 +62,20 @@ export const GET = handler(async ({ requestId }) => {
         from: process.env.EMAIL_FROM ?? null,
       };
     })(),
-    aiResearch: { available: true, level: "REAL_LLM", requiredEnv: [] },
+    aiResearch: (() => {
+      // Computed from real provider configuration, never assumed: the z-ai
+      // driver needs a valid .z-ai-config (baseUrl + apiKey). Without it a
+      // research run fails with an explicit configuration error.
+      const available = isAiConfigured();
+      return {
+        available,
+        level: available ? "REAL_LLM" : "NOT_CONFIGURED",
+        requiredEnv: available ? [] : ["Z_AI_CONFIG (baseUrl + apiKey)"],
+        note: available
+          ? "AI research analyst is configured."
+          : "No AI provider credentials found; research runs fail with an explicit configuration error.",
+      };
+    })(),
     heliusIndexed: { available: !!process.env.HELIUS_API_KEY, level: process.env.HELIUS_API_KEY ? "CONFIGURED" : "NOT_CONFIGURED", requiredEnv: process.env.HELIUS_API_KEY ? [] : ["HELIUS_API_KEY"] },
     oauth: (() => {
       const github = !!(process.env.GITHUB_OAUTH_CLIENT_ID && process.env.GITHUB_OAUTH_CLIENT_SECRET);
@@ -73,9 +87,7 @@ export const GET = handler(async ({ requestId }) => {
         level: available ? "CREDENTIALS_CONFIGURED" : "NOT_CONFIGURED",
         providers,
         requiredEnv: available ? [] : ["GITHUB_OAUTH_CLIENT_ID/GITHUB_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_ID/GOOGLE_OAUTH_CLIENT_SECRET"],
-        note: available
-          ? "Interactive GitHub/Google sign-in is enabled. Register these callback URLs with each provider: /api/v1/auth/oauth/<provider>/callback (state + PKCE S256; verified email only)."
-          : "No OAuth provider credentials configured.",
+        note: available ? "OAuth sign-in is available." : "No OAuth provider configured.",
       };
     })(),
     mfa: (() => {
@@ -87,9 +99,7 @@ export const GET = handler(async ({ requestId }) => {
         available,
         level: available ? "CONFIGURED_TOTP" : "NOT_CONFIGURED",
         requiredEnv: available ? [] : ["MFA_ENCRYPTION_KEY"],
-        note: available
-          ? "TOTP enrollment, verification, recovery codes and login step-up are active. Users opt in under Settings → Security."
-          : "TOTP MFA requires MFA_ENCRYPTION_KEY; enrollment is unavailable and enrolled accounts fail closed until it is set.",
+        note: available ? "Two-factor authentication is available." : "Two-factor authentication is unavailable.",
       };
     })(),
   };
@@ -105,6 +115,7 @@ export const GET = handler(async ({ requestId }) => {
           marketData: { available: capabilities.marketData.available },
           email: { available: capabilities.email.available },
           oauth: { available: capabilities.oauth.available, providers: capabilities.oauth.providers },
+          aiResearch: { available: capabilities.aiResearch.available },
         },
         requestId
       ),

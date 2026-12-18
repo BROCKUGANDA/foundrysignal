@@ -28,8 +28,10 @@ import {
   type ResearchRunStatus,
   type SuggestedQuestion,
 } from "@/components/fs";
-import { api, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
+import { api, type Capabilities, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
+import { isDemoActive } from "@/lib/demo/store";
+import { downloadDemoReport } from "@/lib/demo/export";
 
 interface RunState {
   id: string;
@@ -89,6 +91,11 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
   const ventures = useQuery({ queryKey: ["ventures", "all"], queryFn: () => api.get<ListResponse>("/api/v1/ventures?limit=60") });
   const selectedVenture = ventureId ?? ventures.data?.items[0]?.id;
 
+  // Honest capability state: without a configured LLM provider a run fails,
+  // so warn before the user waits for one instead of after.
+  const caps = useQuery({ queryKey: ["capabilities"], queryFn: () => api.get<Capabilities>("/api/v1/capabilities") });
+  const aiUnavailable = caps.data ? caps.data.aiResearch?.available === false : false;
+
   const runs = useQuery({
     queryKey: ["research-runs", selectedVenture],
     queryFn: () =>
@@ -115,6 +122,11 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
   });
 
   const exportReport = async (reportId: string) => {
+    if (isDemoActive()) {
+      downloadDemoReport(reportId);
+      toast.success("Demo report exported locally — no server call was made.");
+      return;
+    }
     try {
       const res = await fetch(`/api/v1/reports/${reportId}/export`, { credentials: "same-origin" });
       if (!res.ok) throw new Error("Export failed");
@@ -178,11 +190,18 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
             scopeLabel={selectedVentureName ? `Scoped to ${selectedVentureName}` : undefined}
             placeholder="e.g. What has been shipped and by whom?"
             submitting={start.isPending}
-            disabled={!selectedVenture}
+            disabled={!selectedVenture || aiUnavailable}
             error={start.isError ? (start.error as Error).message : null}
           />
         </CardContent>
       </Card>
+
+      {aiUnavailable && (
+        <DegradedState
+          provider="AI provider"
+          message="No AI provider credentials are configured on this deployment, so research runs cannot complete. An operator must configure the model provider (see the capability registry for the required setting)."
+        />
+      )}
 
       {noVentures && (
         <DegradedState

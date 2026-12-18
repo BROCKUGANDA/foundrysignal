@@ -317,7 +317,7 @@ export type GuardedTransport = (
   url: URL,
   pinned: PinnedAddress,
   lookup: ConnectLookup,
-  init: { timeoutMs: number; maxBytes: number; headers: Record<string, string> }
+  init: { timeoutMs: number; maxBytes: number; headers: Record<string, string>; method?: string; body?: string }
 ) => Promise<TransportResponse>;
 
 export interface GuardedFetchDeps {
@@ -406,6 +406,7 @@ const requestPinned: GuardedTransport = (url, _pinned, lookup, init) => {
       {
         lookup: lookup as unknown as LookupFunction,
         agent: false,
+        method: init.method ?? "GET",
         headers: init.headers,
       },
       (res) => {
@@ -456,7 +457,7 @@ const requestPinned: GuardedTransport = (url, _pinned, lookup, init) => {
       reject(err);
     });
     req.on("close", () => clearTimeout(timer));
-    req.end();
+    req.end(init.body ?? undefined);
   return promise;
 };
 
@@ -483,7 +484,7 @@ const MAX_REDIRECTS = 3;
  */
 export async function guardedFetch(
   inputUrl: string,
-  opts?: { timeoutMs?: number; maxBytes?: number },
+  opts?: { timeoutMs?: number; maxBytes?: number; method?: string; body?: string; headers?: Record<string, string> },
   deps?: GuardedFetchDeps
 ): Promise<GuardedFetchResult> {
   let current: URL;
@@ -511,9 +512,12 @@ export async function guardedFetch(
       res = await transport(current, pinned, pinnedLookupFor(pinned), {
         timeoutMs,
         maxBytes,
+        method: opts?.method,
+        body: opts?.body,
         headers: {
           "User-Agent": "FoundrySignal-Collector/1.0 (+https://foundrysignal.aiazimara.com/bot)",
           Accept: "text/html,application/xhtml+xml",
+          ...opts?.headers,
         },
       });
     } catch (err) {
