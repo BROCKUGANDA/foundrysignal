@@ -249,8 +249,21 @@ export class SolanaAdapter {
     };
   }
 
-  /** Bounded recent-signature history for a mint/wallet (read-only). */
-  async getRecentSignatures(addressStr: string, limit = 10): Promise<Array<{ signature: string; slot: string; blockTime: number | null }>> {
+  /**
+   * The 20 largest token accounts for a mint (standard RPC). Ownership of these
+   * accounts (pools, exchanges, treasuries) is not resolved here: concentration
+   * is an observation, not a judgment.
+   */
+  async getLargestTokenAccounts(mint: string): Promise<{ accounts: Array<{ address: string; amount: string }>; slot: string }> {
+    const addr = validateMint(mint);
+    const res = await this.call((rpc) => rpc.getTokenLargestAccounts(addr).send());
+    return {
+      accounts: res.value.map((a) => ({ address: String(a.address), amount: String(a.amount) })),
+      slot: String(res.context.slot),
+    };
+  }
+
+  /** Bounded recent-signature history for a mint/wallet (read-only). */  async getRecentSignatures(addressStr: string, limit = 10): Promise<Array<{ signature: string; slot: string; blockTime: number | null }>> {
     const addr = validateMint(addressStr);
     const res = await this.call((rpc) => rpc.getSignaturesForAddress(addr, { limit }).send());
     return res.slice(0, limit).map((s) => ({
@@ -317,6 +330,43 @@ export interface TokenBalanceEntry {
   mint: string;
   owner: string | null;
   amount: string;
+}
+
+/**
+ * Concentration summary of the largest token accounts relative to raw supply.
+ * Percentages are basis-point-precise; null when supply is unknown or zero.
+ */
+export function summarizeHolderDistribution(
+  accounts: Array<{ address: string; amount: string }>,
+  supplyRaw: string | null,
+): {
+  topHolders: Array<{ address: string; amount: string; percent: number | null }>;
+  top10Percent: number | null;
+} {
+  let supply = 0n;
+  try {
+    supply = supplyRaw ? BigInt(supplyRaw) : 0n;
+  } catch {
+    supply = 0n;
+  }
+  const percentOf = (raw: string): number | null => {
+    if (supply <= 0n) return null;
+    try {
+      return Number((BigInt(raw) * 10000n) / supply) / 100;
+    } catch {
+      return null;
+    }
+  };
+  const topHolders = accounts.map((a) => ({ address: a.address, amount: a.amount, percent: percentOf(a.amount) }));
+  let top10 = 0n;
+  for (const a of accounts.slice(0, 10)) {
+    try {
+      top10 += BigInt(a.amount);
+    } catch {
+      // Ignore a malformed amount; the summary stays conservative.
+    }
+  }
+  return { topHolders, top10Percent: supply > 0n ? Number((top10 * 10000n) / supply) / 100 : null };
 }
 
 export function isValidSolanaAddress(candidate: string): boolean {

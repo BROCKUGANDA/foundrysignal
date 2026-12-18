@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { registerJob, enqueue } from "@/lib/jobs/queue";
 import { GithubAdapter } from "@/lib/providers/github";
 import { collectWebsite } from "@/lib/providers/website";
-import { SolanaAdapter, isValidSolanaAddress } from "@/lib/providers/solana";
+import { SolanaAdapter, isValidSolanaAddress, summarizeHolderDistribution } from "@/lib/providers/solana";
 import { classifyTokenAsset } from "@/lib/solana/asset-class";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
@@ -345,6 +345,31 @@ registerJob("collect_solana_mint", async (ctx) => {
       providerLimitations: "Public RPC; no historical indexing; extension details limited without Helius",
     },
   });
+
+  // Holder concentration from the 20 largest accounts. Non-fatal: a mint with
+  // no token accounts (or an RPC that refuses) must not fail the metadata job.
+  try {
+    const largest = await solana.getLargestTokenAccounts(mint);
+    const summary = summarizeHolderDistribution(largest.accounts, info.supply);
+    await db.onchainObservation.create({
+      data: {
+        ventureId,
+        tokenAssetId: tokenAsset.id,
+        kind: "HOLDER_DISTRIBUTION",
+        payload: JSON.stringify({
+          ...summary,
+          largestAccountsObserved: largest.accounts.length,
+          note: "Largest token accounts only; pools/exchange custody obscure beneficial ownership.",
+        }),
+        slot: BigInt(largest.slot),
+        dataSources: JSON.stringify([`solana-rpc:${solana.rpcEndpoint}`]),
+        observationTime: new Date(),
+        providerLimitations: "getTokenLargestAccounts is capped at 20 accounts; no beneficial-owner resolution",
+      },
+    });
+  } catch (err) {
+    ctx.log("holder distribution unavailable (non-fatal)", { error: String(err) });
+  }
 
   const authorityClaimResult = await getOrCreateCanonicalClaim({
     ventureId,
