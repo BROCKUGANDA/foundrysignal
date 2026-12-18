@@ -951,6 +951,15 @@ export function AdminView({ platformRole }: { platformRole: string }) {
                 <CardTitle className="text-sm">Recent administrative events</CardTitle>
               </CardHeader>
               <CardContent>
+                <div className="mb-2 flex justify-end">
+                  <a
+                    href="/api/v1/admin/audit/export?format=csv"
+                    download
+                    className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary transition-colors duration-fast hover:border-[var(--fs-border-strong)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus-ring)]"
+                  >
+                    Export CSV
+                  </a>
+                </div>
                 {overview.data.auditLog.length === 0 ? (
                   <p className="py-4 text-center text-xs text-ink-muted">No audit events yet.</p>
                 ) : (
