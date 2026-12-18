@@ -46,6 +46,7 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
   const [recoveryCode, setRecoveryCode] = useState("");
   const [useRecovery, setUseRecovery] = useState(false);
   const [oauthProviders, setOauthProviders] = useState<string[]>([]);
+  const [ssoAvailable, setSsoAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
@@ -76,8 +77,14 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
   // Only advertise providers the server reports as configured.
   React.useEffect(() => {
     api.get<Capabilities>("/api/v1/capabilities")
-      .then((caps) => setOauthProviders(caps.oauth?.providers ?? []))
-      .catch(() => setOauthProviders([]));
+      .then((caps) => {
+        setOauthProviders(caps.oauth?.providers ?? []);
+        setSsoAvailable(caps.sso?.available ?? false);
+      })
+      .catch(() => {
+        setOauthProviders([]);
+        setSsoAvailable(false);
+      });
   }, []);
 
   // After an OAuth sign-in that needs a second factor, the callback delivers
@@ -99,7 +106,16 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
       });
       stripAuthQuery();
     }
-  }, [params.oauth]);
+    if (params.sso === "error" || params.sso === "denied") {
+      setNotice({
+        tone: "danger",
+        text: params.sso === "denied"
+          ? "SSO sign-in was cancelled at the identity provider."
+          : "SSO sign-in failed. No account was changed — try again or use your password.",
+      });
+      stripAuthQuery();
+    }
+  }, [params.oauth, params.sso]);
 
   const acceptInviteIfPresent = async () => {
     if (!inviteToken) return;
@@ -476,13 +492,26 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
                   {mode === "request-reset" && "Send reset link"}
                 </Button>
 
-                {isCredentialMode && oauthProviders.length > 0 && (
+                {isCredentialMode && (oauthProviders.length > 0 || ssoAvailable) && (
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center gap-2 text-2xs text-ink-faint">
                       <span className="h-px flex-1 bg-[var(--fs-border)]" />
                       or continue with
                       <span className="h-px flex-1 bg-[var(--fs-border)]" />
                     </div>
+                    {ssoAvailable && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full"
+                        onClick={() => {
+                          const invite = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : "";
+                          window.location.assign(`/api/v1/auth/sso/start${invite}`);
+                        }}
+                      >
+                        Single sign-on (SSO)
+                      </Button>
+                    )}
                     {oauthProviders.map((provider) => (
                       <Button
                         key={provider}

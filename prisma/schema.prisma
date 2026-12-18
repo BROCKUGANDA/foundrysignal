@@ -197,8 +197,10 @@ model MfaCredential {
 model OAuthState {
   id           String    @id @default(cuid())
   stateHash    String    @unique
-  provider     String    // GITHUB | GOOGLE
+  provider     String    // GITHUB | GOOGLE | SSO
   codeVerifier String
+  // OIDC nonce (SSO only): echoed in the id_token and validated on callback.
+  nonce        String?
   inviteToken  String?
   expires      DateTime
   usedAt       DateTime?

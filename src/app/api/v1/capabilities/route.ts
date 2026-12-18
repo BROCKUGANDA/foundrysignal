@@ -2,6 +2,7 @@ import { handler, ok } from "@/lib/contracts/http";
 import { getTradingReadiness } from "@/lib/domain/trading/gates";
 import { getCheckoutConfig } from "@/lib/domain/billing/crypto";
 import { isAiConfigured } from "@/lib/providers/ai";
+import { ssoConfigured } from "@/lib/auth/sso";
 import { db } from "@/lib/db";
 import { resolveSession } from "@/lib/auth/session";
 
@@ -90,6 +91,14 @@ export const GET = handler(async ({ requestId }) => {
         note: available ? "OAuth sign-in is available." : "No OAuth provider configured.",
       };
     })(),
+    sso: (() => {
+      const available = ssoConfigured();
+      return {
+        available,
+        level: available ? "CONFIGURED_OIDC" : "NOT_CONFIGURED",
+        requiredEnv: available ? [] : ["SSO_ISSUER_URL", "SSO_CLIENT_ID", "SSO_CLIENT_SECRET"],
+      };
+    })(),
     mfa: (() => {
       // TOTP is implemented in-process and needs the encryption key to store
       // secrets at rest. MFA_PROVIDER_KEY was a placeholder for an external
@@ -116,6 +125,7 @@ export const GET = handler(async ({ requestId }) => {
           email: { available: capabilities.email.available },
           oauth: { available: capabilities.oauth.available, providers: capabilities.oauth.providers },
           aiResearch: { available: capabilities.aiResearch.available },
+          sso: { available: capabilities.sso.available },
         },
         requestId
       ),

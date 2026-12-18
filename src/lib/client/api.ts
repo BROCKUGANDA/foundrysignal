@@ -99,6 +99,7 @@ export type Capabilities = {
   aiResearch: { available: boolean; level: string; requiredEnv: string[] };
   heliusIndexed: { available: boolean; level: string; requiredEnv: string[] };
   oauth: { available: boolean; level: string; requiredEnv: string[]; providers?: string[] };
+  sso?: { available: boolean };
   mfa: { available: boolean; level: string; requiredEnv: string[] };
 };
 
