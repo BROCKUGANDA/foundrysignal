@@ -91,7 +91,7 @@ alone.
 - [x] Signed outbound webhooks with retries and dead-letter
 - [x] Explorer AI trial (2 runs / 30 days)
 - [~] Seat management: enforcement on invites + seat-usage API (UI pending)
-- [ ] Usage dashboards per API key
+- [~] Usage dashboards per API key (aggregation API shipped; UI pending)
 - [ ] Invoicing for enterprise deals *(external)*
 - [ ] Public research publication program
 
