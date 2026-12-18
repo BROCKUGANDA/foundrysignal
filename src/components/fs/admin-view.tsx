@@ -400,11 +400,11 @@ function IntegrationsSection({ integrations }: { integrations: AdminOverview["in
     },
     {
       key: "email",
-      title: "Transactional email (Resend)",
+      title: "Transactional email",
       configured: integrations.email.available,
       detail: integrations.email.available
-        ? `configured via Resend (${integrations.email.level})`
-        : `delivery disabled — emails (verification, reset, invitations) will not be sent until RESEND_API_KEY is set${integrations.email.requiredEnv.length ? `; requires: ${integrations.email.requiredEnv.join(", ")}` : ""}`,
+        ? "Enabled"
+        : "Disabled — verification, reset and invitation emails will not be sent.",
       missing: integrations.email.requiredEnv,
     },
   ];

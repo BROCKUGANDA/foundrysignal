@@ -5,6 +5,7 @@ import { resolveSession } from "@/lib/auth/session";
 import { clientIp } from "@/lib/auth/client-ip";
 import { rateLimit } from "@/lib/rate-limit";
 import { ZodError } from "zod";
+import { resolveApiKey, enforceApiQuota, recordApiUsage, type ApiKeyContext } from "@/lib/api/auth";
 
 export interface HandlerCtx {
   requestId: string;
@@ -90,6 +91,57 @@ function verifyMutationOrigin(req: NextRequest): void {
  * NextResponse (passthrough — used for file downloads), which still gets
  * security headers, the request ID, and error handling.
  */
+/**
+ * Developer-API flavor of `handler`: the same envelope, request id, body cap,
+ * origin check and error taxonomy, but callers authenticate with an
+ * `x-api-key` header instead of a session cookie. Domain code receives an
+ * ApiKeyContext (workspace-scoped) so it can enforce tenant isolation and
+ * plan quotas exactly like a signed-in user. Every request is metered into
+ * ApiUsage after the response status is known.
+ */
+export function apiHandler(
+  fn: (ctx: HandlerCtx & { api: ApiKeyContext }) => Promise<{ payload: ApiResponse<unknown>; status?: number } | NextResponse>
+) {
+  return async (req: NextRequest): Promise<NextResponse> => {
+    const requestId = resolveRequestId(req);
+    let api: ApiKeyContext | null = null;
+    try {
+      const contentLength = Number(req.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLength) && contentLength > MAX_CONTENT_LENGTH) {
+        throw new ApiHttpError("PAYLOAD_TOO_LARGE", "Request body exceeds the 256 KB limit.", false);
+      }
+      api = await resolveApiKey(req.headers.get("x-api-key"));
+      await enforceApiQuota(api);
+      verifyMutationOrigin(req);
+      const result = await fn({ requestId, req, api });
+      const response = result instanceof NextResponse
+        ? withHeaders(result, requestId)
+        : withHeaders(NextResponse.json(result.payload, { status: result.status ?? 200 }), requestId);
+      await recordApiUsage(api, req.nextUrl.pathname, response.status);
+      return response;
+    } catch (err) {
+      const mapped =
+        err instanceof ApiHttpError
+          ? err
+          : err instanceof ZodError
+            ? new ApiHttpError("VALIDATION_FAILED", err.issues[0] ? `${err.issues[0].path.join(".") || "body"}: ${err.issues[0].message}` : "Request validation failed.", false)
+            : null;
+      if (!mapped) {
+        console.error(JSON.stringify({ level: "error", requestId, path: req.nextUrl.pathname, message: String(err) }));
+      }
+      const { payload, status } = mapped
+        ? fail(mapped.code, mapped.message, requestId, { retryable: mapped.retryable, details: mapped.details })
+        : fail("INTERNAL", "An unexpected error occurred.", requestId);
+      // Meter rejected requests too (quota/scope errors count as usage), but a
+      // bad key never reached a context and writes nothing.
+      if (api) {
+        await recordApiUsage(api, req.nextUrl.pathname, status).catch(() => undefined);
+      }
+      return withHeaders(NextResponse.json(payload, { status }), requestId);
+    }
+  };
+}
+
 export function handler(fn: (ctx: HandlerCtx) => Promise<{ payload: ApiResponse<unknown>; status?: number } | NextResponse>) {
   return async (req: NextRequest): Promise<NextResponse> => {
     const requestId = resolveRequestId(req);

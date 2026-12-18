@@ -6,12 +6,17 @@ import { api, type AccountState } from "@/lib/client/api";
 import { getRoleWorkspace } from "@/lib/client/role-workspace";
 import { titleForSection } from "@/lib/client/routes";
 import { useApp } from "@/lib/client/store";
+import { useDemo } from "@/lib/demo/store";
+import { DEMO_ROLE_BY_ID } from "@/lib/demo/roles";
 
 type Watchlist = { id: string; name: string; items: Array<{ ventureId: string; name: string; slug: string }> };
 type Run = { id: string; question: string; status: string; venture: { name: string; slug: string }; report: { title: string; validationStatus: string } | null };
 
 export function RoleDashboard({ account }: { account: AccountState }) {
   const navigate = useApp((s) => s.navigate);
+  const demoActive = useDemo((s) => s.active);
+  const demoRoleId = useDemo((s) => s.roleId);
+  const demoRole = demoRoleId ? DEMO_ROLE_BY_ID[demoRoleId] : null;
   const workspace = getRoleWorkspace(account);
   const active = account.workspaces.find((w) => w.id === account.activeWorkspaceId);
   const lists = useQuery({
@@ -89,6 +94,21 @@ export function RoleDashboard({ account }: { account: AccountState }) {
         {workspace.canModerate && <Button variant="secondary" onClick={() => navigate("admin")}>Open administration</Button>}
         {!workspace.canEditWorkspace && <p className="text-sm text-ink-muted">Watchlist and alert changes require an analyst, admin, or owner workspace role. Research remains readable.</p>}
       </section>
+
+      {demoActive && demoRole && (
+        <section aria-label="Demo sandbox" className="rounded-lg border border-[var(--fs-border)] bg-surface-2 p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex-1 space-y-1">
+              <h2 className="font-medium text-ink">Try it in the sandbox</h2>
+              <p className="text-sm text-ink-muted">
+                As {demoRole.label}, run simulated research sessions and record simulated trades. Everything stays in
+                this tab — nothing is signed, queued or sent to a provider.
+              </p>
+            </div>
+            <Button onClick={() => navigate("simulations")}>Open simulations</Button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

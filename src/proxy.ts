@@ -1,4 +1,7 @@
-// Middleware: per-request CSP with a cryptographic nonce.
+// Proxy (formerly "middleware"): per-request CSP with a cryptographic nonce.
+//
+// Next.js 16 renamed the middleware convention to "proxy"; this file used to
+// be src/middleware.ts. The export must be named `proxy`.
 //
 // Every document response carries a unique `script-src 'nonce-…'` policy.
 // The nonce is forwarded to the render pipeline on the *request* headers:
@@ -49,7 +52,7 @@ function buildCsp(nonce: string): string {
   ].join("; ");
 }
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const nonce = generateNonce();
   const csp = buildCsp(nonce);
 

@@ -11,14 +11,21 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AccountState, type SessionState } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
 import { pathToSection, titleForSection } from "@/lib/client/routes";
+import { TERMS_VERSION } from "@/lib/contracts/terms";
 import { AuthView } from "@/components/fs/auth-view";
 import { AcceptInviteView } from "@/components/fs/accept-invite";
+import { TermsConsent } from "@/components/fs/terms-consent";
 import { AppShell } from "@/components/fs/app-shell";
 import { DiscoverView } from "@/components/fs/discover-view";
 import { RoleDashboard } from "@/components/fs/role-dashboard";
 import { NotFoundView } from "@/components/fs/not-found-view";
 import { BootSplash, LoadingState, OfflineState } from "@/components/fs";
 import { useWalletAvailability } from "@/lib/client/wallet";
+import { useDemo } from "@/lib/demo/store";
+import { DEMO_ROLE_BY_ID, demoAccountFor, type DemoRole } from "@/lib/demo/roles";
+import { DemoLogin } from "@/components/fs/demo-login";
+import { DemoBanner } from "@/components/fs/demo-banner";
+import { DemoSimulations } from "@/components/fs/demo-simulations";
 
 // Heavy views load on demand — keeps the first bundle to the shell plus the
 // two views a new session can reach (auth, discover).
@@ -37,6 +44,14 @@ const WatchlistsView = dynamic(
 const MarketsView = dynamic(
   () => import("@/components/fs/markets-view").then((m) => ({ default: m.MarketsView })),
   { loading: () => <LoadingState rows={3} label="Loading markets" /> },
+);
+const ResearchRoomsView = dynamic(
+  () => import("@/components/fs/rooms-view").then((m) => ({ default: m.ResearchRoomsView })),
+  { loading: () => <LoadingState rows={3} label="Loading research rooms" /> },
+);
+const IssuerPortalView = dynamic(
+  () => import("@/components/fs/issuer-view").then((m) => ({ default: m.IssuerPortalView })),
+  { loading: () => <LoadingState rows={3} label="Loading issuer portal" /> },
 );
 const SettingsView = dynamic(
   () => import("@/components/fs/settings-view").then((m) => ({ default: m.SettingsView })),
@@ -112,6 +127,22 @@ function FoundrySignalRouter() {
   const [account, setAccount] = React.useState<AccountState | null>(null);
   useWalletAvailability();
 
+  // Demo sandbox state is session-scoped and kept separate from auth. The
+  // mounted gate avoids a hydration mismatch: SSR has no sessionStorage, so
+  // the sandbox branch is only evaluated after the first client commit.
+  const demoActive = useDemo((s) => s.active);
+  const demoRoleId = useDemo((s) => s.roleId);
+  const enterDemo = useDemo((s) => s.enter);
+  const exitDemo = useDemo((s) => s.exit);
+  const [mounted, setMounted] = React.useState(false);
+  React.useEffect(() => setMounted(true), []);
+  const isDemo = mounted && demoActive;
+  const demoRole = demoRoleId ? DEMO_ROLE_BY_ID[demoRoleId] : null;
+  const demoAccount = React.useMemo(
+    () => (demoRole ? demoAccountFor(demoRole) : null),
+    [demoRole],
+  );
+
   // URL → section, synchronously, so a deep link paints the right view on the
   // first frame instead of flashing the default.
   const match = React.useMemo(
@@ -135,16 +166,20 @@ function FoundrySignalRouter() {
     queryKey: ["session"],
     queryFn: () => api.get<SessionState>("/api/v1/auth/session"),
     staleTime: 60_000,
+    enabled: !isDemo,
   });
 
-  const authenticated = session.data?.authenticated === true;
+  const authenticated = isDemo || session.data?.authenticated === true;
 
   // Unread alert badge for the shell — real data from the alerts event feed,
   // capped at 99. On error the badge stays hidden (0) and the failure is logged.
   const alertsQuery = useQuery({
     queryKey: ["alerts-unread"],
     queryFn: () => api.get<Array<{ id: string; read: boolean }>>("/api/v1/alerts/events"),
-    enabled: authenticated,
+    // Waiting for the consent gate avoids a guaranteed 403 for unaccepted accounts.
+    enabled:
+      authenticated &&
+      (isDemo || (account?.termsAccepted === true && account?.termsVersion === TERMS_VERSION)),
     refetchInterval: 60_000,
     retry: 1,
   });
@@ -167,19 +202,24 @@ function FoundrySignalRouter() {
   const accountQuery = useQuery({
     queryKey: ["account"],
     queryFn: () => api.get<AccountState>("/api/v1/account"),
-    enabled: authenticated,
+    enabled: authenticated && !isDemo,
     retry: false,
     staleTime: 60_000,
   });
 
   React.useEffect(() => {
+    if (isDemo) {
+      setAccount(demoAccount);
+      return;
+    }
     if (accountQuery.data) setAccount(accountQuery.data);
-  }, [accountQuery.data]);
+  }, [isDemo, demoAccount, accountQuery.data]);
 
   // Session expiry surfaced by the API client → honest re-auth, not a stuck
   // error state on whatever view the user was on.
   React.useEffect(() => {
     const onUnauthorized = () => {
+      if (isDemo) return; // sandbox never touches real sessions
       setAccount(null);
       qc.invalidateQueries({ queryKey: ["session"] });
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
@@ -187,7 +227,7 @@ function FoundrySignalRouter() {
     };
     window.addEventListener("fs:unauthorized", onUnauthorized);
     return () => window.removeEventListener("fs:unauthorized", onUnauthorized);
-  }, [qc, navigate]);
+  }, [qc, navigate, isDemo]);
 
   const onAuthenticated = React.useCallback(
     (next: AccountState) => {
@@ -199,11 +239,64 @@ function FoundrySignalRouter() {
   );
 
   const onLogout = React.useCallback(async () => {
+    if (isDemo) {
+      exitDemo();
+      qc.clear();
+      setAccount(null);
+      navigate("demo");
+      return;
+    }
     await api.post("/api/v1/auth/logout").catch(() => undefined);
     setAccount(null);
     qc.clear();
     navigate("home");
-  }, [qc, navigate]);
+  }, [qc, navigate, isDemo, exitDemo]);
+
+  const onDemoLogin = React.useCallback(
+    (role: DemoRole) => {
+      enterDemo(role.id);
+      qc.clear();
+      setAccount(demoAccountFor(role));
+      navigate(role.landing);
+    },
+    [qc, navigate, enterDemo],
+  );
+
+  const onDemoSwitchRole = React.useCallback(() => {
+    exitDemo();
+    qc.clear();
+    setAccount(null);
+    navigate("demo");
+  }, [qc, navigate, exitDemo]);
+
+  const renderSection = (activeAccount: AccountState) => {
+    if (!match) return null;
+    return (
+    <>
+      {(match.section === "dashboard" || match.section === "home" || match.section === "auth") && (
+        <RoleDashboard account={activeAccount} />
+      )}
+      {match.section === "discover" && <DiscoverView account={activeAccount} />}
+      {match.section === "dossier" && match.params.slug ? (
+        <DossierView slug={match.params.slug} />
+      ) : null}
+      {match.section === "research" ? (
+        <ResearchView
+          ventureId={match.params.venture ?? params.venture}
+          runId={match.params.run ?? params.run}
+        />
+      ) : null}
+      {match.section === "watchlists" ? <WatchlistsView /> : null}
+      {match.section === "markets" ? <MarketsView /> : null}
+      {match.section === "issuer" ? <IssuerPortalView /> : null}
+      {match.section === "rooms" ? <ResearchRoomsView /> : null}
+      {match.section === "settings" ? (
+        <SettingsView account={activeAccount} onAccountRefresh={setAccount} />
+      ) : null}
+      {match.section === "admin" ? <AdminView platformRole={activeAccount.platformRole} /> : null}
+    </>
+    );
+  };
 
   // Unknown URL → branded 404, ahead of the session gate so a mistyped link
   // never demands a login.
@@ -212,6 +305,42 @@ function FoundrySignalRouter() {
   // The design-system playground is a public surface (like marketing and the
   // 404): it renders no user data, so there is nothing to authorize.
   if (match.section === "design-system") return <DesignSystemView />;
+
+  // Demo entry point — one click, no credentials, no server call.
+  if (match.section === "demo") {
+    return (
+      <>
+        <OfflineBanner />
+        <DemoLogin onLogin={onDemoLogin} onBack={() => navigate("home")} />
+      </>
+    );
+  }
+
+  // Demo sandbox: the same platform views, a synthetic account, and an API
+  // shim. Real auth queries stay disabled while this branch is active.
+  if (isDemo && demoRole && demoAccount) {
+    return (
+      <>
+        <OfflineBanner />
+        <AppShell
+          account={demoAccount}
+          onLogout={onLogout}
+          alertCount={alertCount}
+          demoMode
+          banner={
+            <DemoBanner
+              roleLabel={demoRole.label}
+              onSwitchRole={onDemoSwitchRole}
+              onExit={onDemoSwitchRole}
+            />
+          }
+        >
+          {renderSection(demoAccount)}
+          {match.section === "simulations" ? <DemoSimulations role={demoRole} /> : null}
+        </AppShell>
+      </>
+    );
+  }
 
   const booting = session.isLoading || (authenticated && accountQuery.isLoading);
 
@@ -249,29 +378,28 @@ function FoundrySignalRouter() {
     );
   }
 
+  // Clickwrap gate: accounts created outside the registration form (OAuth)
+  // have no recorded acceptance, and every account must re-accept after the
+  // Terms change materially (the recorded version differs from the current one).
+  if (!isDemo && (!account.termsAccepted || account.termsVersion !== TERMS_VERSION)) {
+    return (
+      <>
+        <OfflineBanner />
+        <TermsConsent
+          onAccepted={(next) => {
+            setAccount(next);
+            qc.invalidateQueries();
+          }}
+        />
+      </>
+    );
+  }
+
   return (
     <>
       <OfflineBanner />
       <AppShell account={account} onLogout={onLogout} alertCount={alertCount}>
-        {(match.section === "dashboard" || match.section === "home" || match.section === "auth") && <RoleDashboard account={account} />}
-        {match.section === "discover" && (
-          <DiscoverView account={account} />
-        )}
-        {match.section === "dossier" && match.params.slug ? (
-          <DossierView slug={match.params.slug} />
-        ) : null}
-        {match.section === "research" ? (
-          <ResearchView
-            ventureId={match.params.venture ?? params.venture}
-            runId={match.params.run ?? params.run}
-          />
-        ) : null}
-        {match.section === "watchlists" ? <WatchlistsView /> : null}
-        {match.section === "markets" ? <MarketsView /> : null}
-        {match.section === "settings" ? (
-          <SettingsView account={account} onAccountRefresh={setAccount} />
-        ) : null}
-        {match.section === "admin" ? <AdminView platformRole={account.platformRole} /> : null}
+        {renderSection(account)}
       </AppShell>
     </>
   );

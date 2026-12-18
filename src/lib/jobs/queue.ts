@@ -152,7 +152,7 @@ let workerInterval: ReturnType<typeof setInterval> | null = null;
  * Starts the in-process worker loop (2s poll, batch of 3). Production: BullMQ
  * worker process consumes the same job kinds.
  */
-export function startWorker(): void {
+export function startWorker(opts?: { unref?: boolean }): void {
   if (workerInterval) return;
   workerInterval = setInterval(async () => {
     if (workerRunning) return;
@@ -169,8 +169,9 @@ export function startWorker(): void {
       workerRunning = false;
     }
   }, 2000);
-  // unref so the dev server can exit cleanly
-  if (typeof workerInterval === "object" && "unref" in workerInterval) {
+  // Default unref so a dev server can exit cleanly; a standalone worker keeps
+  // the process alive because the interval must be ref'd.
+  if (opts?.unref !== false && typeof workerInterval === "object" && "unref" in workerInterval) {
     (workerInterval as unknown as { unref: () => void }).unref();
   }
 }

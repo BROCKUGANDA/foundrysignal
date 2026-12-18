@@ -6,7 +6,7 @@ import { headers } from "next/headers";
 
 /** Injects structured data (JSON-LD). Server-rendered; crawler-first. */
 export async function JsonLd({ data }: { data: object | object[] }) {
-  // Per-request CSP nonce from src/middleware.ts. ld+json is not an
+  // Per-request CSP nonce from src/proxy.ts. ld+json is not an
   // executable script type, but CSP governs <script> elements, so carry the
   // nonce; Next.js applies the same nonce to its own framework scripts.
   const nonce = (await headers()).get("x-middleware-nonce") ?? undefined;

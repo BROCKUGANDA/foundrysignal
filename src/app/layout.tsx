@@ -89,7 +89,7 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  // Per-request CSP nonce, set by src/middleware.ts. Next.js applies it to its
+  // Per-request CSP nonce, set by src/proxy.ts. Next.js applies it to its
   // own framework scripts; app-authored inline scripts must receive it too.
   const nonce = (await headers()).get("x-middleware-nonce") ?? undefined;
   return (

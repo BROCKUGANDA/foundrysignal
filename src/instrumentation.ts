@@ -11,6 +11,7 @@ export async function register() {
   await import("@/lib/jobs/collectors");
   await import("@/lib/jobs/handlers");
   await import("@/lib/domain/billing/lifecycle");
+  await import("@/lib/jobs/webhooks");
   void registerJob; // imported for clarity; registration happens in module init
   startWorker();
 
@@ -20,6 +21,8 @@ export async function register() {
     const lifecycle = await import("@/lib/domain/billing/lifecycle");
     await lifecycle.ensureBillingSweepScheduled();
     await lifecycle.ensureBillingWatcherScheduled();
+    const webhooks = await import("@/lib/jobs/webhooks");
+    await webhooks.ensureWebhookDeliveryScheduled();
   } catch (err) {
     console.error(JSON.stringify({ level: "error", component: "instrumentation", message: `Billing lifecycle scheduling deferred: ${String(err)}` }));
   }
