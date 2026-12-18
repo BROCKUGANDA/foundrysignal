@@ -37,15 +37,87 @@ function validateMint(mint: string): Address {
 
 const FALLBACK_RPC = "https://api.mainnet-beta.solana.com";
 
+// Canonical program ids (the ONLY reliable identity of a token program).
+export const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+// Token-2022 mint extension ids (TLV type) we decode and flag. Values from the
+// ExtensionType enum at https://solana.com/developers/docs/tokens/extensions.
+const MINT_EXTENSIONS: Record<number, string> = {
+  1: "TRANSFER_FEE_CONFIG",
+  2: "TRANSFER_FEE_AMOUNT",
+  4: "MINT_CLOSE_AUTHORITY",
+  6: "CONFIDENTIAL_TRANSFER_MINT",
+  7: "TRANSFER_HOOK",
+  8: "INTEREST_BEARING_CONFIG",
+  9: "CPI_GUARD",
+  10: "NON_TRANSFERABLE",
+  11: "PERMANENT_DELEGATE",
+  12: "PERMANENT_DELEGATE",
+  14: "METADATA_POINTER",
+  16: "GROUP_POINTER",
+  20: "REQUIRED_MEMO_TRANSFER",
+  25: "PAUSABLE",
+  27: "DEFAULT_ACCOUNT_STATE",
+  30: "CONFIDENTIAL_TRANSFER_FEE",
+};
+
+/**
+ * Parses the Token-2022 TLV extension list of a mint: after the 82-byte base
+ * state there is an account-type byte, then repeated (u16 type, u16 length,
+ * data) entries until a 0 type or the end of the buffer.
+ */
+export function parseMintExtensions(bytes: Uint8Array): string[] {
+  const found: string[] = [];
+  if (bytes.length <= 83) return found;
+  let offset = 83; // 82 base + 1 account type
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  while (offset + 4 <= bytes.length) {
+    const extType = dv.getUint16(offset, true);
+    const extLen = dv.getUint16(offset + 2, true);
+    // A zero type is padding; a header whose data runs past the buffer is a
+    // truncated/corrupt TLV region and is not trusted as an extension.
+    if (extType === 0 || offset + 4 + extLen > bytes.length) break;
+    found.push(MINT_EXTENSIONS[extType] ?? `EXTENSION_${extType}`);
+    offset += 4 + extLen;
+  }
+  return found;
+}
+
 export class SolanaAdapter {
-  private rpc: Rpc<SolanaRpcApi>;
+  private clients: Array<{ endpoint: string; rpc: Rpc<SolanaRpcApi> }>;
   private endpoint: string;
   private heliusConfigured: boolean;
 
-  constructor(opts?: { endpoint?: string; heliusApiKey?: string }) {
+  constructor(opts?: { endpoint?: string; fallbackEndpoint?: string; heliusApiKey?: string }) {
     this.endpoint = opts?.endpoint ?? process.env.SOLANA_RPC_URL ?? FALLBACK_RPC;
+    const fallback =
+      opts?.fallbackEndpoint ??
+      process.env.SOLANA_RPC_FALLBACK_URL ??
+      "";
     this.heliusConfigured = !!(opts?.heliusApiKey ?? process.env.HELIUS_API_KEY);
-    this.rpc = createSolanaRpc(this.endpoint);
+    this.clients = [{ endpoint: this.endpoint, rpc: createSolanaRpc(this.endpoint) }];
+    if (fallback.trim() && fallback.trim() !== this.endpoint) {
+      this.clients.push({ endpoint: fallback.trim(), rpc: createSolanaRpc(fallback.trim()) });
+    }
+  }
+
+  /**
+   * Tries each configured endpoint in order and returns the first success.
+   * A provider outage therefore degrades latency, not correctness. Errors from
+   * the last endpoint are rethrown as-is so callers keep their existing
+   * classification.
+   */
+  private async call<T>(fn: (rpc: Rpc<SolanaRpcApi>) => Promise<T>): Promise<T> {
+    let lastError: unknown;
+    for (const client of this.clients) {
+      try {
+        return await fn(client.rpc);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError;
   }
 
   get indexedProviderConfigured(): boolean {
@@ -58,7 +130,7 @@ export class SolanaAdapter {
 
   async getHealth(): Promise<ProviderHealthState> {
     try {
-      const health = await this.rpc.getHealth().send();
+      const health = await this.call((rpc) => rpc.getHealth().send());
       return health === "ok" ? "HEALTHY" : "DEGRADED";
     } catch {
       return "DEGRADED";
@@ -77,7 +149,7 @@ export class SolanaAdapter {
       throw new ProviderError("NETWORK", "Circuit breaker open for solana-rpc", true);
     }
     try {
-      const slot = await this.rpc.getSlot().send();
+      const slot = await this.call((rpc) => rpc.getSlot().send());
       breakerRecordSuccess("solana-rpc");
       return String(slot);
     } catch (err) {
@@ -94,9 +166,9 @@ export class SolanaAdapter {
     const addr = validateMint(mint);
     let res;
     try {
-      res = await this.rpc
-        .getAccountInfo(addr, { encoding: "base64" })
-        .send();
+      res = await this.call((rpc) =>
+        rpc.getAccountInfo(addr, { encoding: "base64" }).send(),
+      );
     } catch (err) {
       throw new ProviderError("NETWORK", `RPC error: ${String(err)}`);
     }
@@ -107,9 +179,12 @@ export class SolanaAdapter {
       throw new ProviderError("PERMANENT", "Account does not exist", false);
     }
     const ownerProgram = String(value.owner);
-    const program: MintInfo["program"] = ownerProgram.includes("TokenzQd") /* Token-2022 program */
-      ? "TOKEN_2022"
-      : "SPL_TOKEN";
+    const program: MintInfo["program"] =
+      ownerProgram === TOKEN_2022_PROGRAM
+        ? "TOKEN_2022"
+        : ownerProgram === SPL_TOKEN_PROGRAM
+          ? "SPL_TOKEN"
+          : "SPL_TOKEN";
 
     // base64 payload from kit: { data: [base64, 'base64'] }
     const dataField = value.data as unknown;
@@ -139,11 +214,10 @@ export class SolanaAdapter {
     const freezeAuthorityOpt = dv.getUint32(46, true);
     const freezeAuthorityB58 = freezeAuthorityOpt === 1 ? b58.decode(bytes.slice(50, 82)) : null;
 
-    // Token-2022 extensions present after byte 82
-    const extensions: string[] = [];
-    if (program === "TOKEN_2022" && bytes.length > 82) {
-      extensions.push("TOKEN_EXTENSIONS_PRESENT");
-    }
+    // Token-2022 extensions decoded from the TLV region after byte 82.
+    // Permanent delegate and transfer hook are risk-bearing: they can move or
+    // block funds regardless of the base mint/freeze authorities.
+    const extensions = program === "TOKEN_2022" ? parseMintExtensions(bytes) : [];
 
     return {
       mint: addr,
@@ -160,7 +234,7 @@ export class SolanaAdapter {
 
   async getAccountObservation(addressStr: string): Promise<AccountObservation> {
     const addr = validateMint(addressStr);
-    const res = await this.rpc.getAccountInfo(addr, { encoding: "base64" }).send();
+    const res = await this.call((rpc) => rpc.getAccountInfo(addr, { encoding: "base64" }).send());
     const { value, context } = res;
     if (!value) throw new ProviderError("PERMANENT", "Account does not exist", false);
     return {
@@ -168,7 +242,9 @@ export class SolanaAdapter {
       lamports: String(value.lamports),
       owner: String(value.owner),
       executable: Boolean(value.executable),
-      dataLength: Number((value.data as unknown[])[0] ? String((value.data as [string, string])[0].length) : 0),
+      dataLength: Array.isArray(value.data) && typeof value.data[0] === "string"
+        ? Buffer.from(value.data[0], "base64").length
+        : 0,
       slot: String(context.slot),
     };
   }
@@ -176,7 +252,7 @@ export class SolanaAdapter {
   /** Bounded recent-signature history for a mint/wallet (read-only). */
   async getRecentSignatures(addressStr: string, limit = 10): Promise<Array<{ signature: string; slot: string; blockTime: number | null }>> {
     const addr = validateMint(addressStr);
-    const res = await this.rpc.getSignaturesForAddress(addr, { limit }).send();
+    const res = await this.call((rpc) => rpc.getSignaturesForAddress(addr, { limit }).send());
     return res.slice(0, limit).map((s) => ({
       signature: String(s.signature),
       slot: String(s.slot),
@@ -189,7 +265,13 @@ export class SolanaAdapter {
    * Used by the gated execution surface to resolve UNCERTAIN records.
    */
   async getSignatureStatus(signature: string): Promise<{ confirmed: boolean; slot: string | null; err: unknown }> {
-    const res = await this.rpc.getSignatureStatuses([signature as Parameters<typeof this.rpc.getSignatureStatuses>[0][0]]).send();
+    const res = await this.call((rpc) =>
+      rpc
+        .getSignatureStatuses([
+          signature as Parameters<Rpc<SolanaRpcApi>["getSignatureStatuses"]>[0][0],
+        ], { searchTransactionHistory: true })
+        .send(),
+    );
     const value = res.value?.[0] ?? null;
     return {
       confirmed: value?.confirmationStatus === "confirmed" || value?.confirmationStatus === "finalized",
@@ -197,6 +279,44 @@ export class SolanaAdapter {
       err: value?.err ?? null,
     };
   }
+
+  /**
+   * Token balance deltas for a landed transaction (read-only), used to check a
+   * confirmed swap against the order intent it claims to fulfil. Returns null
+   * when the RPC has not indexed the transaction yet.
+   */
+  async getTransactionTokenBalances(
+    signature: string,
+  ): Promise<{ pre: TokenBalanceEntry[]; post: TokenBalanceEntry[]; err: unknown } | null> {
+    const res = await this.call((rpc) =>
+      rpc
+        .getTransaction(
+          signature as Parameters<Rpc<SolanaRpcApi>["getTransaction"]>[0],
+          { encoding: "json", maxSupportedTransactionVersion: 0 },
+        )
+        .send(),
+    );
+    if (!res) return null;
+    const map = (
+      entries: ReadonlyArray<{ mint: string; owner?: string | null; uiTokenAmount: { amount: string } }> | null | undefined,
+    ): TokenBalanceEntry[] =>
+      (entries ?? []).map((entry) => ({
+        mint: entry.mint,
+        owner: entry.owner ?? null,
+        amount: entry.uiTokenAmount.amount,
+      }));
+    return {
+      pre: map(res.meta?.preTokenBalances ?? []),
+      post: map(res.meta?.postTokenBalances ?? []),
+      err: res.meta?.err ?? null,
+    };
+  }
+}
+
+export interface TokenBalanceEntry {
+  mint: string;
+  owner: string | null;
+  amount: string;
 }
 
 export function isValidSolanaAddress(candidate: string): boolean {
