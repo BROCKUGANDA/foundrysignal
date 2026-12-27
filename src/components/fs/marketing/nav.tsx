@@ -84,8 +84,11 @@ export function MarketingNav() {
   return (
     <header className="fs-glass fs-safe-top sticky top-0 z-30 border-b border-[var(--fs-border)]">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4 sm:gap-6 sm:px-6">
-        <Link href="/" aria-label="FoundrySignal home" className="fs-press shrink-0">
+        <Link href="/" aria-label="FoundrySignal home" className="fs-press flex shrink-0 items-center gap-3">
           <LogoLockup size={24} />
+          <span className="fs-label hidden border-l border-[var(--fs-border)] pl-3 2xl:inline">
+            Capital Observatory
+          </span>
         </Link>
 
         <nav aria-label="Primary" className="hidden items-center gap-0.5 lg:flex">
@@ -98,7 +101,9 @@ export function MarketingNav() {
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "fs-press rounded-md px-3 py-1.5 text-sm transition-colors duration-fast ease-out",
-                  active ? "bg-surface-3 font-medium text-ink" : "text-ink-muted hover:text-ink",
+                  active
+                    ? "bg-surface-3 font-medium text-ink shadow-[inset_0_-2px_0_0_var(--fs-accent)]"
+                    : "text-ink-muted hover:text-ink",
                 )}
               >
                 {item.label}
@@ -145,7 +150,9 @@ export function MarketingNav() {
                 onClick={() => setMenuOpen(false)}
                 className={cn(
                   "fs-press flex min-h-[44px] items-center rounded-md px-3 text-sm transition-colors duration-fast ease-out",
-                  active ? "bg-surface-3 font-medium text-ink" : "text-ink-muted hover:text-ink",
+                  active
+                    ? "bg-surface-3 font-medium text-ink shadow-[inset_2px_0_0_0_var(--fs-accent)]"
+                    : "text-ink-muted hover:text-ink",
                 )}
               >
                 {item.label}

@@ -1,68 +1,69 @@
 /* ═══════════════════════════════════════════════════════════════════════
    FOUNDRYSIGNAL — SEMANTIC TOKEN LAYER + THEMES
+   "The Capital Observatory" — brass ledger, cobalt signal, ink terminal.
    Components consume ONLY the tokens in this file. Two independent themes
    (`.dark`, `.light`) plus `[data-contrast="high"]` and
    `[data-motion="reduced"]` modifiers. Every foreground/background pair
    used for text is verified ≥ 4.5:1 (body) and ≥ 3:1 (large text / UI
-   boundaries) — see scripts/verify-token-contrast.ts.
+   boundaries) — see scripts/verify-token-contrast.mjs.
    ═══════════════════════════════════════════════════════════════════════ */
 
-/* ── Dark is the product default ────────────────────────────────────── */
+/* ── Dark is the product default: private capital terminal after hours ── */
 .dark,
 :root {
   color-scheme: dark;
 
   /* Surfaces, deepest → most raised */
-  --fs-bg: var(--fs-obsidian-50);
-  --fs-bg-deep: var(--fs-obsidian-0);
-  --fs-bg-sunken: var(--fs-obsidian-0);
-  --fs-surface: var(--fs-obsidian-100);
-  --fs-surface-2: var(--fs-obsidian-200);
-  --fs-surface-3: var(--fs-obsidian-300);
-  --fs-surface-4: var(--fs-obsidian-400);
-  --fs-surface-inverse: var(--fs-porcelain-100);
-  --fs-surface-glass: rgba(13, 19, 29, 0.72);
-  --fs-surface-overlay: rgba(5, 7, 12, 0.72);
-  --fs-scrim: rgba(3, 5, 9, 0.62);
+  --fs-bg: var(--fs-ink-50);
+  --fs-bg-deep: var(--fs-ink-0);
+  --fs-bg-sunken: var(--fs-ink-0);
+  --fs-surface: var(--fs-ink-100);
+  --fs-surface-2: var(--fs-ink-200);
+  --fs-surface-3: var(--fs-ink-300);
+  --fs-surface-4: var(--fs-ink-400);
+  --fs-surface-inverse: var(--fs-paper-100);
+  --fs-surface-glass: rgba(8, 16, 13, 0.74);
+  --fs-surface-overlay: rgba(5, 9, 7, 0.76);
+  --fs-scrim: rgba(2, 5, 4, 0.68);
 
   /* Text */
-  --fs-text: var(--fs-obsidian-950);
-  --fs-text-secondary: var(--fs-obsidian-900);
-  --fs-text-muted: var(--fs-obsidian-800);
-  --fs-text-faint: var(--fs-obsidian-700);
-  --fs-text-on-accent: var(--fs-mint-950);
-  --fs-text-inverse: var(--fs-obsidian-950);
-  --fs-text-disabled: color-mix(in srgb, var(--fs-obsidian-800) 55%, transparent);
+  --fs-text: var(--fs-ink-950);
+  --fs-text-secondary: var(--fs-ink-900);
+  --fs-text-muted: var(--fs-ink-800);
+  --fs-text-faint: var(--fs-ink-700);
+  --fs-text-on-accent: var(--fs-brass-950);
+  --fs-text-inverse: var(--fs-ink-950);
+  --fs-text-disabled: color-mix(in srgb, var(--fs-ink-800) 55%, transparent);
 
-  /* Borders */
-  --fs-border: rgba(120, 153, 255, 0.13);
-  --fs-border-subtle: rgba(120, 153, 255, 0.08);
-  --fs-border-strong: rgba(120, 153, 255, 0.26);
-  --fs-border-emphasis: rgba(120, 153, 255, 0.42);
-  --fs-border-inverse: rgba(234, 240, 245, 0.22);
+  /* Borders — brass ledger hairlines */
+  --fs-border: rgba(226, 189, 108, 0.14);
+  --fs-border-subtle: rgba(226, 189, 108, 0.08);
+  --fs-border-strong: rgba(226, 189, 108, 0.28);
+  --fs-border-emphasis: rgba(226, 189, 108, 0.46);
+  --fs-border-inverse: rgba(233, 240, 236, 0.22);
 
-  /* Accent (mint) */
-  --fs-accent: var(--fs-mint-400);
-  --fs-accent-hover: var(--fs-mint-300);
-  --fs-accent-active: var(--fs-mint-200);
-  --fs-accent-subtle: color-mix(in srgb, var(--fs-mint-400) 12%, transparent);
-  --fs-accent-muted: color-mix(in srgb, var(--fs-mint-400) 22%, transparent);
-  --fs-accent-border: color-mix(in srgb, var(--fs-mint-400) 40%, transparent);
-  --fs-accent-fg: var(--fs-mint-400);
-  --fs-accent-contrast: var(--fs-mint-950);
+  /* Accent (brass) */
+  --fs-accent: var(--fs-brass-300);
+  --fs-accent-hover: var(--fs-brass-200);
+  --fs-accent-active: var(--fs-brass-100);
+  --fs-accent-subtle: color-mix(in srgb, var(--fs-brass-300) 12%, transparent);
+  --fs-accent-muted: color-mix(in srgb, var(--fs-brass-300) 22%, transparent);
+  --fs-accent-border: color-mix(in srgb, var(--fs-brass-300) 40%, transparent);
+  --fs-accent-fg: var(--fs-brass-300);
+  --fs-accent-contrast: var(--fs-brass-950);
 
-  /* Secondary (electric blue) */
-  --fs-accent-2: var(--fs-blue-400);
-  --fs-accent-2-hover: var(--fs-blue-300);
-  --fs-accent-2-subtle: color-mix(in srgb, var(--fs-blue-400) 12%, transparent);
-  --fs-accent-2-border: color-mix(in srgb, var(--fs-blue-400) 40%, transparent);
-  --fs-accent-2-contrast: var(--fs-blue-950);
+  /* Secondary (cobalt signal) */
+  --fs-accent-2: var(--fs-cobalt-300);
+  --fs-accent-2-hover: var(--fs-cobalt-200);
+  --fs-accent-2-subtle: color-mix(in srgb, var(--fs-cobalt-300) 12%, transparent);
+  --fs-accent-2-border: color-mix(in srgb, var(--fs-cobalt-300) 40%, transparent);
+  --fs-accent-2-contrast: var(--fs-cobalt-950);
 
   /* Semantic state colors */
-  --fs-success: var(--fs-mint-400);
-  --fs-success-fg: var(--fs-mint-300);
-  --fs-success-bg: color-mix(in srgb, var(--fs-mint-400) 11%, transparent);
-  --fs-success-border: color-mix(in srgb, var(--fs-mint-400) 34%, transparent);
+  --fs-success: var(--fs-emerald-300);
+  --fs-success-fg: var(--fs-emerald-300);
+  --fs-success-bg: color-mix(in srgb, var(--fs-emerald-300) 11%, transparent);
+  --fs-success-border: color-mix(in srgb, var(--fs-emerald-300) 34%, transparent);
 
   --fs-warning: var(--fs-amber-300);
   --fs-warning-fg: var(--fs-amber-300);
@@ -74,19 +75,19 @@
   --fs-danger-bg: color-mix(in srgb, var(--fs-coral-300) 11%, transparent);
   --fs-danger-border: color-mix(in srgb, var(--fs-coral-300) 34%, transparent);
 
-  --fs-info: var(--fs-blue-400);
-  --fs-info-fg: var(--fs-blue-300);
-  --fs-info-bg: color-mix(in srgb, var(--fs-blue-400) 11%, transparent);
-  --fs-info-border: color-mix(in srgb, var(--fs-blue-400) 34%, transparent);
+  --fs-info: var(--fs-cobalt-300);
+  --fs-info-fg: var(--fs-cobalt-300);
+  --fs-info-bg: color-mix(in srgb, var(--fs-cobalt-300) 11%, transparent);
+  --fs-info-border: color-mix(in srgb, var(--fs-cobalt-300) 34%, transparent);
 
-  --fs-positive: var(--fs-green-300);
-  --fs-positive-fg: var(--fs-green-300);
-  --fs-positive-bg: color-mix(in srgb, var(--fs-green-300) 11%, transparent);
-  --fs-positive-border: color-mix(in srgb, var(--fs-green-300) 34%, transparent);
+  --fs-positive: var(--fs-emerald-300);
+  --fs-positive-fg: var(--fs-emerald-300);
+  --fs-positive-bg: color-mix(in srgb, var(--fs-emerald-300) 11%, transparent);
+  --fs-positive-border: color-mix(in srgb, var(--fs-emerald-300) 34%, transparent);
 
-  --fs-neutral: var(--fs-obsidian-800);
-  --fs-neutral-fg: var(--fs-obsidian-900);
-  --fs-neutral-bg: color-mix(in srgb, var(--fs-obsidian-800) 12%, transparent);
+  --fs-neutral: var(--fs-ink-800);
+  --fs-neutral-fg: var(--fs-ink-900);
+  --fs-neutral-bg: color-mix(in srgb, var(--fs-ink-800) 12%, transparent);
   --fs-neutral-border: var(--fs-border);
 
   /* Legacy aliases kept for one release; components must not use them. */
@@ -94,32 +95,32 @@
   --fs-coral: var(--fs-coral-300);
 
   /* Status aliases (used by chips/badges) */
-  --fs-status-ok: var(--fs-mint-400);
+  --fs-status-ok: var(--fs-emerald-300);
   --fs-status-warn: var(--fs-amber-300);
   --fs-status-error: var(--fs-coral-300);
-  --fs-status-info: var(--fs-blue-400);
-  --fs-status-neutral: var(--fs-obsidian-800);
+  --fs-status-info: var(--fs-cobalt-300);
+  --fs-status-neutral: var(--fs-ink-800);
 
   /* Focus */
-  --fs-focus-ring: var(--fs-mint-400);
+  --fs-focus-ring: var(--fs-brass-300);
   --fs-focus-ring-offset-color: var(--fs-bg);
-  --fs-focus-halo: color-mix(in srgb, var(--fs-mint-400) 26%, transparent);
+  --fs-focus-halo: color-mix(in srgb, var(--fs-brass-300) 26%, transparent);
 
   /* Disabled */
-  --fs-disabled-bg: color-mix(in srgb, var(--fs-obsidian-800) 10%, transparent);
-  --fs-disabled-fg: color-mix(in srgb, var(--fs-obsidian-800) 50%, transparent);
+  --fs-disabled-bg: color-mix(in srgb, var(--fs-ink-800) 10%, transparent);
+  --fs-disabled-fg: color-mix(in srgb, var(--fs-ink-800) 50%, transparent);
   --fs-disabled-border: var(--fs-border-subtle);
 
   /* Data visualization series — distinguishable in both themes */
-  --fs-chart-1: var(--fs-mint-400);
-  --fs-chart-2: var(--fs-blue-400);
+  --fs-chart-1: var(--fs-brass-300);
+  --fs-chart-2: var(--fs-cobalt-300);
   --fs-chart-3: var(--fs-amber-300);
   --fs-chart-4: var(--fs-coral-300);
-  --fs-chart-5: var(--fs-green-300);
-  --fs-chart-6: var(--fs-violet-200);
-  --fs-chart-grid: rgba(120, 153, 255, 0.12);
+  --fs-chart-5: var(--fs-emerald-300);
+  --fs-chart-6: var(--fs-cobalt-200);
+  --fs-chart-grid: rgba(226, 189, 108, 0.12);
   --fs-chart-axis: var(--fs-text-faint);
-  --fs-chart-tooltip-bg: var(--fs-obsidian-300);
+  --fs-chart-tooltip-bg: var(--fs-ink-300);
 
   /* Elevation (shadow recipes, theme-tuned) */
   --fs-elevation-0: none;
@@ -127,144 +128,151 @@
   --fs-elevation-2: var(--fs-shadow-md);
   --fs-elevation-3: var(--fs-shadow-lg);
   --fs-elevation-4: var(--fs-shadow-xl);
-  --fs-elevation-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.045);
-  --fs-scrim-blur: blur(14px);
+  --fs-elevation-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --fs-scrim-blur: blur(16px);
 
   /* Ambient texture */
-  --fs-grain-opacity: 0.028;
-  --fs-grid-line: rgba(120, 153, 255, 0.055);
-  --fs-shimmer-base: var(--fs-obsidian-200);
-  --fs-shimmer-highlight: rgba(140, 175, 235, 0.1);
+  --fs-grain-opacity: 0.034;
+  --fs-grid-line: rgba(226, 189, 108, 0.055);
+  --fs-ledger-line: rgba(132, 176, 255, 0.07);
+  --fs-ledger-rule: rgba(226, 189, 108, 0.18);
+  --fs-body-atmosphere:
+    radial-gradient(ellipse 70% 45% at 82% -8%, rgba(226, 189, 108, 0.07), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 8% 105%, rgba(132, 176, 255, 0.055), transparent 72%);
+  --fs-shimmer-base: var(--fs-ink-200);
+  --fs-shimmer-highlight: rgba(226, 189, 108, 0.12);
   --fs-scan-gradient: linear-gradient(
     90deg,
     transparent,
-    color-mix(in srgb, var(--fs-mint-400) 9%, transparent),
+    color-mix(in srgb, var(--fs-brass-300) 10%, transparent),
     transparent
   );
 }
 
-/* ── Light theme ────────────────────────────────────────────────────── */
+/* ── Light theme: parchment investment memo ─────────────────────────── */
 .light {
   color-scheme: light;
 
-  --fs-bg: var(--fs-porcelain-100);
-  --fs-bg-deep: var(--fs-porcelain-200);
-  --fs-bg-sunken: var(--fs-porcelain-200);
-  --fs-surface: #ffffff;
-  --fs-surface-2: var(--fs-porcelain-50);
-  --fs-surface-3: var(--fs-porcelain-200);
-  --fs-surface-4: var(--fs-porcelain-300);
-  --fs-surface-inverse: var(--fs-obsidian-200);
-  --fs-surface-glass: rgba(255, 255, 255, 0.78);
-  --fs-surface-overlay: rgba(248, 250, 252, 0.8);
-  --fs-scrim: rgba(11, 18, 32, 0.42);
+  --fs-bg: var(--fs-paper-100);
+  --fs-bg-deep: var(--fs-paper-200);
+  --fs-bg-sunken: var(--fs-paper-200);
+  --fs-surface: var(--fs-paper-0);
+  --fs-surface-2: var(--fs-paper-50);
+  --fs-surface-3: var(--fs-paper-200);
+  --fs-surface-4: var(--fs-paper-300);
+  --fs-surface-inverse: var(--fs-ink-200);
+  --fs-surface-glass: rgba(255, 253, 248, 0.8);
+  --fs-surface-overlay: rgba(250, 246, 236, 0.86);
+  --fs-scrim: rgba(26, 23, 18, 0.42);
 
-  --fs-text: var(--fs-porcelain-900);
-  --fs-text-secondary: var(--fs-porcelain-800);
-  --fs-text-muted: var(--fs-porcelain-700);
-  /* porcelain-600 (#8593a5) only reaches 2.86:1 on the tinted bg — one step
-     darker keeps small meta text above 3:1 on every light surface. */
-  --fs-text-faint: #6e7b8d;
-  --fs-text-on-accent: #ffffff;
-  --fs-text-inverse: #ffffff;
-  --fs-text-disabled: color-mix(in srgb, var(--fs-porcelain-700) 52%, transparent);
+  --fs-text: var(--fs-paper-900);
+  --fs-text-secondary: var(--fs-paper-800);
+  --fs-text-muted: var(--fs-paper-700);
+  --fs-text-faint: #6d604d;
+  --fs-text-on-accent: var(--fs-paper-0);
+  --fs-text-inverse: var(--fs-paper-0);
+  --fs-text-disabled: color-mix(in srgb, var(--fs-paper-700) 52%, transparent);
 
-  --fs-border: rgba(17, 24, 35, 0.11);
-  --fs-border-subtle: rgba(17, 24, 35, 0.07);
-  --fs-border-strong: rgba(17, 24, 35, 0.2);
-  --fs-border-emphasis: rgba(17, 24, 35, 0.34);
-  --fs-border-inverse: rgba(234, 240, 245, 0.26);
+  --fs-border: rgba(26, 23, 18, 0.14);
+  --fs-border-subtle: rgba(26, 23, 18, 0.08);
+  --fs-border-strong: rgba(26, 23, 18, 0.24);
+  --fs-border-emphasis: rgba(87, 58, 18, 0.44);
+  --fs-border-inverse: rgba(233, 240, 236, 0.26);
 
-  /* mint-700 (#158270) is 4.31:1 on the tinted bg; mint-800 clears 4.5:1
-     against bg, surface, and white-on-accent in one step. */
-  --fs-accent: var(--fs-mint-800);
-  --fs-accent-hover: var(--fs-mint-800);
-  --fs-accent-active: var(--fs-mint-900);
-  --fs-accent-subtle: color-mix(in srgb, var(--fs-mint-600) 9%, transparent);
-  --fs-accent-muted: color-mix(in srgb, var(--fs-mint-600) 16%, transparent);
-  --fs-accent-border: color-mix(in srgb, var(--fs-mint-600) 38%, transparent);
-  --fs-accent-fg: var(--fs-mint-700);
-  --fs-accent-contrast: #ffffff;
+  /* Deep brass clears 4.5:1 on paper and carries white text as a fill. */
+  --fs-accent: var(--fs-brass-800);
+  --fs-accent-hover: var(--fs-brass-900);
+  --fs-accent-active: var(--fs-brass-950);
+  --fs-accent-subtle: color-mix(in srgb, var(--fs-brass-700) 9%, transparent);
+  --fs-accent-muted: color-mix(in srgb, var(--fs-brass-700) 16%, transparent);
+  --fs-accent-border: color-mix(in srgb, var(--fs-brass-700) 38%, transparent);
+  --fs-accent-fg: var(--fs-brass-700);
+  --fs-accent-contrast: var(--fs-paper-0);
 
-  --fs-accent-2: var(--fs-blue-600);
-  --fs-accent-2-hover: var(--fs-blue-700);
-  --fs-accent-2-subtle: color-mix(in srgb, var(--fs-blue-600) 9%, transparent);
-  --fs-accent-2-border: color-mix(in srgb, var(--fs-blue-600) 36%, transparent);
-  --fs-accent-2-contrast: #ffffff;
+  --fs-accent-2: var(--fs-cobalt-700);
+  --fs-accent-2-hover: var(--fs-cobalt-800);
+  --fs-accent-2-subtle: color-mix(in srgb, var(--fs-cobalt-700) 9%, transparent);
+  --fs-accent-2-border: color-mix(in srgb, var(--fs-cobalt-700) 36%, transparent);
+  --fs-accent-2-contrast: var(--fs-paper-0);
 
-  --fs-success: var(--fs-mint-700);
-  --fs-success-fg: var(--fs-mint-800);
-  --fs-success-bg: color-mix(in srgb, var(--fs-mint-600) 10%, transparent);
-  --fs-success-border: color-mix(in srgb, var(--fs-mint-600) 36%, transparent);
+  --fs-success: var(--fs-emerald-700);
+  --fs-success-fg: var(--fs-emerald-700);
+  --fs-success-bg: color-mix(in srgb, var(--fs-emerald-600) 10%, transparent);
+  --fs-success-border: color-mix(in srgb, var(--fs-emerald-600) 36%, transparent);
 
   --fs-warning: var(--fs-amber-700);
   --fs-warning-fg: var(--fs-amber-700);
   --fs-warning-bg: color-mix(in srgb, var(--fs-amber-500) 12%, transparent);
   --fs-warning-border: color-mix(in srgb, var(--fs-amber-600) 38%, transparent);
 
-  --fs-danger: var(--fs-coral-600);
+  --fs-danger: var(--fs-coral-700);
   --fs-danger-fg: var(--fs-coral-700);
   --fs-danger-bg: color-mix(in srgb, var(--fs-coral-500) 10%, transparent);
   --fs-danger-border: color-mix(in srgb, var(--fs-coral-500) 36%, transparent);
 
-  --fs-info: var(--fs-blue-600);
-  --fs-info-fg: var(--fs-blue-700);
-  --fs-info-bg: color-mix(in srgb, var(--fs-blue-500) 9%, transparent);
-  --fs-info-border: color-mix(in srgb, var(--fs-blue-500) 34%, transparent);
+  --fs-info: var(--fs-cobalt-700);
+  --fs-info-fg: var(--fs-cobalt-700);
+  --fs-info-bg: color-mix(in srgb, var(--fs-cobalt-500) 9%, transparent);
+  --fs-info-border: color-mix(in srgb, var(--fs-cobalt-500) 34%, transparent);
 
-  --fs-positive: var(--fs-green-600);
-  --fs-positive-fg: var(--fs-green-700);
-  --fs-positive-bg: color-mix(in srgb, var(--fs-green-500) 10%, transparent);
-  --fs-positive-border: color-mix(in srgb, var(--fs-green-500) 34%, transparent);
+  --fs-positive: var(--fs-emerald-700);
+  --fs-positive-fg: var(--fs-emerald-700);
+  --fs-positive-bg: color-mix(in srgb, var(--fs-emerald-500) 10%, transparent);
+  --fs-positive-border: color-mix(in srgb, var(--fs-emerald-500) 34%, transparent);
 
-  --fs-neutral: var(--fs-porcelain-700);
-  --fs-neutral-fg: var(--fs-porcelain-800);
-  --fs-neutral-bg: color-mix(in srgb, var(--fs-porcelain-700) 8%, transparent);
+  --fs-neutral: var(--fs-paper-700);
+  --fs-neutral-fg: var(--fs-paper-800);
+  --fs-neutral-bg: color-mix(in srgb, var(--fs-paper-700) 8%, transparent);
   --fs-neutral-border: var(--fs-border);
 
   --fs-amber: var(--fs-amber-700);
-  --fs-coral: var(--fs-coral-600);
+  --fs-coral: var(--fs-coral-700);
 
-  --fs-status-ok: var(--fs-mint-700);
+  --fs-status-ok: var(--fs-emerald-700);
   --fs-status-warn: var(--fs-amber-700);
-  --fs-status-error: var(--fs-coral-600);
-  --fs-status-info: var(--fs-blue-600);
-  --fs-status-neutral: var(--fs-porcelain-700);
+  --fs-status-error: var(--fs-coral-700);
+  --fs-status-info: var(--fs-cobalt-700);
+  --fs-status-neutral: var(--fs-paper-700);
 
-  --fs-focus-ring: var(--fs-mint-700);
-  --fs-focus-ring-offset-color: #ffffff;
-  --fs-focus-halo: color-mix(in srgb, var(--fs-mint-600) 22%, transparent);
+  --fs-focus-ring: var(--fs-brass-700);
+  --fs-focus-ring-offset-color: var(--fs-paper-0);
+  --fs-focus-halo: color-mix(in srgb, var(--fs-brass-600) 22%, transparent);
 
-  --fs-disabled-bg: color-mix(in srgb, var(--fs-porcelain-700) 8%, transparent);
-  --fs-disabled-fg: color-mix(in srgb, var(--fs-porcelain-700) 50%, transparent);
+  --fs-disabled-bg: color-mix(in srgb, var(--fs-paper-700) 8%, transparent);
+  --fs-disabled-fg: color-mix(in srgb, var(--fs-paper-700) 50%, transparent);
   --fs-disabled-border: var(--fs-border-subtle);
 
-  --fs-chart-1: var(--fs-mint-700);
-  --fs-chart-2: var(--fs-blue-600);
+  --fs-chart-1: var(--fs-brass-700);
+  --fs-chart-2: var(--fs-cobalt-700);
   --fs-chart-3: var(--fs-amber-600);
   --fs-chart-4: var(--fs-coral-600);
-  --fs-chart-5: var(--fs-green-600);
-  --fs-chart-6: var(--fs-violet-600);
-  --fs-chart-grid: rgba(17, 24, 35, 0.1);
+  --fs-chart-5: var(--fs-emerald-600);
+  --fs-chart-6: var(--fs-cobalt-600);
+  --fs-chart-grid: rgba(26, 23, 18, 0.1);
   --fs-chart-axis: var(--fs-text-faint);
-  --fs-chart-tooltip-bg: #ffffff;
+  --fs-chart-tooltip-bg: var(--fs-paper-0);
 
   --fs-elevation-0: none;
-  --fs-elevation-1: 0 1px 2px rgba(17, 24, 35, 0.07);
-  --fs-elevation-2: 0 4px 12px rgba(17, 24, 35, 0.09), 0 1px 3px rgba(17, 24, 35, 0.06);
-  --fs-elevation-3: 0 12px 28px rgba(17, 24, 35, 0.11), 0 3px 8px rgba(17, 24, 35, 0.06);
-  --fs-elevation-4: 0 24px 56px rgba(17, 24, 35, 0.14), 0 8px 18px rgba(17, 24, 35, 0.07);
-  --fs-elevation-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --fs-elevation-1: 0 1px 2px rgba(26, 23, 18, 0.07);
+  --fs-elevation-2: 0 4px 12px rgba(26, 23, 18, 0.09), 0 1px 3px rgba(26, 23, 18, 0.06);
+  --fs-elevation-3: 0 12px 28px rgba(26, 23, 18, 0.11), 0 3px 8px rgba(26, 23, 18, 0.06);
+  --fs-elevation-4: 0 24px 56px rgba(26, 23, 18, 0.14), 0 8px 18px rgba(26, 23, 18, 0.07);
+  --fs-elevation-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.75);
   --fs-scrim-blur: blur(10px);
 
-  --fs-grain-opacity: 0.016;
-  --fs-grid-line: rgba(17, 24, 35, 0.05);
-  --fs-shimmer-base: var(--fs-porcelain-200);
+  --fs-grain-opacity: 0.018;
+  --fs-grid-line: rgba(26, 23, 18, 0.055);
+  --fs-ledger-line: rgba(33, 68, 148, 0.075);
+  --fs-ledger-rule: rgba(87, 58, 18, 0.2);
+  --fs-body-atmosphere:
+    radial-gradient(ellipse 70% 45% at 84% -8%, rgba(212, 168, 79, 0.1), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 6% 105%, rgba(33, 68, 148, 0.06), transparent 72%);
+  --fs-shimmer-base: var(--fs-paper-200);
   --fs-shimmer-highlight: rgba(255, 255, 255, 0.9);
   --fs-scan-gradient: linear-gradient(
     90deg,
     transparent,
-    color-mix(in srgb, var(--fs-mint-600) 8%, transparent),
+    color-mix(in srgb, var(--fs-brass-600) 9%, transparent),
     transparent
   );
 }
@@ -343,58 +351,61 @@
 @supports not (color: color-mix(in srgb, red 30%, transparent)) {
   .dark,
   :root {
-    --fs-text-disabled: rgba(138, 153, 171, 0.55);
-    --fs-accent-subtle: rgba(100, 229, 203, 0.12);
-    --fs-accent-muted: rgba(100, 229, 203, 0.22);
-    --fs-accent-border: rgba(100, 229, 203, 0.4);
-    --fs-accent-2-subtle: rgba(120, 153, 255, 0.12);
-    --fs-accent-2-border: rgba(120, 153, 255, 0.4);
-    --fs-success-bg: rgba(100, 229, 203, 0.11);
-    --fs-success-border: rgba(100, 229, 203, 0.34);
-    --fs-warning-bg: rgba(232, 181, 111, 0.11);
-    --fs-warning-border: rgba(232, 181, 111, 0.34);
-    --fs-danger-bg: rgba(255, 116, 125, 0.11);
-    --fs-danger-border: rgba(255, 116, 125, 0.34);
-    --fs-info-bg: rgba(120, 153, 255, 0.11);
-    --fs-info-border: rgba(120, 153, 255, 0.34);
-    --fs-positive-bg: rgba(111, 212, 137, 0.11);
-    --fs-positive-border: rgba(111, 212, 137, 0.34);
-    --fs-neutral-bg: rgba(138, 153, 171, 0.12);
-    --fs-focus-halo: rgba(100, 229, 203, 0.26);
-    --fs-disabled-bg: rgba(138, 153, 171, 0.1);
-    --fs-disabled-fg: rgba(138, 153, 171, 0.5);
-    --fs-scan-gradient: linear-gradient(90deg, transparent, rgba(100, 229, 203, 0.09), transparent);
+    --fs-text-disabled: rgba(135, 157, 146, 0.55);
+    --fs-accent-subtle: rgba(226, 189, 108, 0.12);
+    --fs-accent-muted: rgba(226, 189, 108, 0.22);
+    --fs-accent-border: rgba(226, 189, 108, 0.4);
+    --fs-accent-2-subtle: rgba(132, 176, 255, 0.12);
+    --fs-accent-2-border: rgba(132, 176, 255, 0.4);
+    --fs-success-bg: rgba(88, 214, 165, 0.11);
+    --fs-success-border: rgba(88, 214, 165, 0.34);
+    --fs-warning-bg: rgba(232, 185, 90, 0.11);
+    --fs-warning-border: rgba(232, 185, 90, 0.34);
+    --fs-danger-bg: rgba(255, 143, 127, 0.11);
+    --fs-danger-border: rgba(255, 143, 127, 0.34);
+    --fs-info-bg: rgba(132, 176, 255, 0.11);
+    --fs-info-border: rgba(132, 176, 255, 0.34);
+    --fs-positive-bg: rgba(88, 214, 165, 0.11);
+    --fs-positive-border: rgba(88, 214, 165, 0.34);
+    --fs-neutral-bg: rgba(135, 157, 146, 0.12);
+    --fs-focus-halo: rgba(226, 189, 108, 0.26);
+    --fs-disabled-bg: rgba(135, 157, 146, 0.1);
+    --fs-disabled-fg: rgba(135, 157, 146, 0.5);
+    --fs-scan-gradient: linear-gradient(90deg, transparent, rgba(226, 189, 108, 0.1), transparent);
 
     /* Theme-invariant shadows/gradients defined with color-mix in tokens.css. */
-    --fs-shadow-glow-accent: 0 0 0 1px rgba(100, 229, 203, 0.4), 0 0 24px rgba(100, 229, 203, 0.22);
-    --fs-shadow-glow-blue: 0 0 0 1px rgba(120, 153, 255, 0.4), 0 0 24px rgba(120, 153, 255, 0.2);
-    --fs-gradient-signal-soft: linear-gradient(135deg, rgba(100, 229, 203, 0.16) 0%, rgba(120, 153, 255, 0.12) 100%);
-    --fs-gradient-fade-up: linear-gradient(180deg, rgba(120, 153, 255, 0.09) 0%, transparent 72%);
-    --fs-gradient-prism: radial-gradient(circle at 30% 20%, rgba(100, 229, 203, 0.16) 0%, transparent 56%),
-      radial-gradient(circle at 74% 78%, rgba(120, 153, 255, 0.14) 0%, transparent 56%);
+    --fs-shadow-glow-accent: 0 0 0 1px rgba(226, 189, 108, 0.42), 0 0 28px rgba(226, 189, 108, 0.2);
+    --fs-shadow-glow-blue: 0 0 0 1px rgba(132, 176, 255, 0.42), 0 0 28px rgba(132, 176, 255, 0.2);
+    --fs-gradient-signal-soft: linear-gradient(135deg, rgba(226, 189, 108, 0.18) 0%, rgba(132, 176, 255, 0.13) 100%);
+    --fs-gradient-fade-up: linear-gradient(180deg, rgba(132, 176, 255, 0.1) 0%, transparent 74%);
+    --fs-gradient-prism: radial-gradient(circle at 26% 18%, rgba(226, 189, 108, 0.2) 0%, transparent 54%),
+      radial-gradient(circle at 78% 80%, rgba(132, 176, 255, 0.16) 0%, transparent 56%);
+    --fs-gradient-horizon: radial-gradient(ellipse 80% 58% at 72% 22%, rgba(226, 189, 108, 0.24) 0%, transparent 62%),
+      radial-gradient(ellipse 62% 48% at 18% 78%, rgba(132, 176, 255, 0.16) 0%, transparent 66%);
+    --fs-gradient-ledger: linear-gradient(180deg, transparent 0%, rgba(226, 189, 108, 0.06) 50%, transparent 100%);
   }
 
   .light {
-    --fs-text-disabled: rgba(92, 107, 125, 0.52);
-    --fs-accent-subtle: rgba(33, 168, 147, 0.09);
-    --fs-accent-muted: rgba(33, 168, 147, 0.16);
-    --fs-accent-border: rgba(33, 168, 147, 0.38);
-    --fs-accent-2-subtle: rgba(67, 97, 216, 0.09);
-    --fs-accent-2-border: rgba(67, 97, 216, 0.36);
-    --fs-success-bg: rgba(33, 168, 147, 0.1);
-    --fs-success-border: rgba(33, 168, 147, 0.36);
-    --fs-warning-bg: rgba(192, 132, 50, 0.12);
-    --fs-warning-border: rgba(168, 116, 31, 0.38);
-    --fs-danger-bg: rgba(221, 63, 73, 0.1);
-    --fs-danger-border: rgba(221, 63, 73, 0.36);
-    --fs-info-bg: rgba(90, 123, 240, 0.09);
-    --fs-info-border: rgba(90, 123, 240, 0.34);
-    --fs-positive-bg: rgba(44, 155, 85, 0.1);
-    --fs-positive-border: rgba(44, 155, 85, 0.34);
-    --fs-neutral-bg: rgba(92, 107, 125, 0.08);
-    --fs-focus-halo: rgba(33, 168, 147, 0.22);
-    --fs-disabled-bg: rgba(92, 107, 125, 0.08);
-    --fs-disabled-fg: rgba(92, 107, 125, 0.5);
-    --fs-scan-gradient: linear-gradient(90deg, transparent, rgba(33, 168, 147, 0.08), transparent);
+    --fs-text-disabled: rgba(95, 84, 68, 0.52);
+    --fs-accent-subtle: rgba(118, 81, 27, 0.09);
+    --fs-accent-muted: rgba(118, 81, 27, 0.16);
+    --fs-accent-border: rgba(118, 81, 27, 0.38);
+    --fs-accent-2-subtle: rgba(33, 68, 148, 0.09);
+    --fs-accent-2-border: rgba(33, 68, 148, 0.36);
+    --fs-success-bg: rgba(24, 125, 87, 0.1);
+    --fs-success-border: rgba(24, 125, 87, 0.36);
+    --fs-warning-bg: rgba(189, 130, 37, 0.12);
+    --fs-warning-border: rgba(153, 101, 28, 0.38);
+    --fs-danger-bg: rgba(217, 74, 59, 0.1);
+    --fs-danger-border: rgba(217, 74, 59, 0.36);
+    --fs-info-bg: rgba(59, 115, 230, 0.09);
+    --fs-info-border: rgba(59, 115, 230, 0.34);
+    --fs-positive-bg: rgba(31, 157, 109, 0.1);
+    --fs-positive-border: rgba(31, 157, 109, 0.34);
+    --fs-neutral-bg: rgba(95, 84, 68, 0.08);
+    --fs-focus-halo: rgba(151, 107, 37, 0.22);
+    --fs-disabled-bg: rgba(95, 84, 68, 0.08);
+    --fs-disabled-fg: rgba(95, 84, 68, 0.5);
+    --fs-scan-gradient: linear-gradient(90deg, transparent, rgba(151, 107, 37, 0.09), transparent);
   }
 }

@@ -181,7 +181,7 @@ export function AppShell({
                       "fs-press flex min-h-[44px] w-full items-center gap-2.5 rounded-md px-3 text-sm",
                       "transition-colors duration-fast ease-out",
                       active
-                        ? "bg-surface-3 font-medium text-ink"
+                        ? "bg-surface-3 font-medium text-ink shadow-[inset_2px_0_0_0_var(--fs-accent)]"
                         : "text-ink-muted hover:bg-surface-2 hover:text-ink",
                     )}
                   >
@@ -201,7 +201,7 @@ export function AppShell({
 
         {/* Workspace + capability status */}
         <div className="shrink-0 px-2.5 pb-2">
-          <div className="rounded-lg border border-[var(--fs-border)] bg-surface-2 p-3">
+          <div className="fs-panel fs-memo bg-surface-2 p-3">
             <div className="fs-label">Workspace</div>
             <div className="mt-1 truncate text-xs font-medium text-ink">
               {account.workspaces[0]?.name ?? "—"}

@@ -2,10 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
-import "@fontsource/space-grotesk/400.css";
-import "@fontsource/space-grotesk/500.css";
-import "@fontsource/space-grotesk/600.css";
-import "@fontsource/space-grotesk/700.css";
+import "@fontsource-variable/fraunces/index.css";
 import "./globals.css";
 import { Providers } from "@/components/fs/providers";
 import { SITE, SITE_URL } from "@/lib/seo";
@@ -62,7 +59,7 @@ export const metadata: Metadata = {
     ],
     apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
     // Safari pinned-tab monochrome mark.
-    other: [{ rel: "mask-icon", url: "/brand/emblem-mono.svg", color: "#64e5cb" }],
+    other: [{ rel: "mask-icon", url: "/brand/emblem-mono.svg", color: "#e2bd6c" }],
   },
   manifest: "/manifest.webmanifest",
   formatDetection: { telephone: false, address: false, email: false },
@@ -79,8 +76,8 @@ export const viewport: Viewport = {
   themeColor: [
     // Browser chrome follows the active theme; the bootstrap script rewrites
     // this on first paint, these are the no-JS defaults.
-    { media: "(prefers-color-scheme: dark)", color: "#080B12" },
-    { media: "(prefers-color-scheme: light)", color: "#f2f5f9" },
+    { media: "(prefers-color-scheme: dark)", color: "#08100d" },
+    { media: "(prefers-color-scheme: light)", color: "#f4eee0" },
   ],
   width: "device-width",
   initialScale: 1,
@@ -100,8 +97,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       suppressHydrationWarning
     >
       <head>
-        {/* Pre-paint theme application: prevents a light/dark flash. Space
-            Grotesk ships via @fontsource above (self-hosted woff2, swap), so
+        {/* Pre-paint theme application: prevents a light/dark flash. Fraunces
+            Variable ships via @fontsource above (self-hosted woff2, swap), so
             no manual preload is needed and none can point at a stale path. */}
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />
       </head>

@@ -444,7 +444,7 @@ export function DesignSystemPlayground() {
       <Section
         id="typography"
         title="Typography"
-        description="Space Grotesk for brand and headings, Geist Sans for UI, Geist Mono for data. Three families, one scale."
+        description="Fraunces for editorial brand and headings, Geist Sans for UI, Geist Mono for data. Three families, one scale."
       >
         <Row label="Scale">
           <div className="flex w-full flex-col gap-2">
@@ -461,7 +461,7 @@ export function DesignSystemPlayground() {
         </Row>
 
         <Row label="Families">
-          <p className="fs-brand text-lg text-ink">Space Grotesk · brand</p>
+          <p className="fs-brand text-lg text-ink">Fraunces · brand</p>
           <p className="text-lg text-ink">Geist Sans · interface</p>
           <p className="fs-data text-lg text-ink">Geist Mono · 1,234.56</p>
         </Row>

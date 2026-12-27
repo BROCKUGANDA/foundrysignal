@@ -98,7 +98,7 @@ function apply(next: ThemeState): void {
   // Keep the mobile browser chrome in step with the surface.
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute("content", next.resolved === "dark" ? "#080b12" : "#f2f5f9");
+    meta.setAttribute("content", next.resolved === "dark" ? "#08100d" : "#f4eee0");
   }
 
   for (const l of listeners) l();

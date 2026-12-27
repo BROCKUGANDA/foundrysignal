@@ -116,23 +116,47 @@ const HERO_PILLARS: Array<{ title: string; question: string; glyph: GlyphName; t
   { title: "Markets", question: "What opportunities and risks exist?", glyph: "market", tone: "text-[var(--fs-warning-fg)]" },
 ];
 
+const DEAL_TAPE = [
+  "Evidence before conviction",
+  "Solana-native venture intelligence",
+  "Provenance is the product",
+  "Dubai · Global",
+  "Every claim traced to source",
+  "Research — not investment advice",
+];
+
 export function Hero() {
   return (
     <section className="relative overflow-hidden">
-      <div className="fs-grid-bg pointer-events-none absolute inset-0" aria-hidden="true" />
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-64"
-        aria-hidden="true"
-        style={{ background: "var(--fs-gradient-fade-up)" }}
-      />
+      <div className="fs-signal-horizon pointer-events-none absolute inset-0" aria-hidden="true" />
+      <div className="fs-ledger pointer-events-none absolute inset-x-0 bottom-0 h-72 opacity-60" aria-hidden="true" />
 
-      <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-4 pb-16 pt-16 sm:px-6 lg:grid-cols-[1.1fr_0.9fr] lg:pt-24">
-        <div className="fs-fade-up flex flex-col gap-7">
+      <div className="fs-deal-tape relative z-10" aria-label="FoundrySignal principles">
+        <div className="fs-deal-tape-track">
+          {[...DEAL_TAPE, ...DEAL_TAPE].map((item, index) => (
+            <span
+              key={`${item}-${index}`}
+              className="fs-deal-tape-item"
+              aria-hidden={index >= DEAL_TAPE.length ? true : undefined}
+            >
+              {item}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="relative mx-auto grid max-w-6xl items-center gap-12 px-4 pb-20 pt-12 sm:px-6 lg:grid-cols-[1.08fr_0.92fr] lg:pt-20">
+        <div className="fs-stagger flex flex-col gap-7">
+          <div className="fs-eyebrow flex items-center gap-3">
+            <span className="inline-block h-px w-10 bg-[var(--fs-accent)]" aria-hidden="true" />
+            The Capital Observatory · Issue 01
+          </div>
+
           <Badge tone="accent" dot className="self-start">
             Solana-native · evidence-graded research · Dubai, UAE
           </Badge>
 
-          <h1 className="fs-brand text-4xl font-bold leading-[1.06] text-ink sm:text-5xl lg:text-4xl">
+          <h1 className="fs-brand text-[length:var(--fs-text-4xl)] font-bold leading-[0.98] tracking-[-0.035em] text-ink">
             See the builders.
             <br />
             Verify the work.
@@ -155,13 +179,14 @@ export function Hero() {
             </Button>
           </div>
 
-          <ul className="flex flex-wrap gap-x-8 gap-y-3 pt-2">
-            {HERO_PILLARS.map((pillar) => (
+          <ul className="flex flex-wrap gap-x-8 gap-y-4 border-t border-[var(--fs-border)] pt-5">
+            {HERO_PILLARS.map((pillar, index) => (
               <li key={pillar.title} className="flex items-start gap-2.5">
                 <span className={pillar.tone} aria-hidden="true">
                   <Glyph name={pillar.glyph} size={16} />
                 </span>
                 <div>
+                  <div className="fs-label mb-1 text-ink-faint">0{index + 1}</div>
                   <div className="fs-brand text-sm font-semibold text-ink">{pillar.title}</div>
                   <div className="text-2xs text-ink-muted">{pillar.question}</div>
                 </div>
@@ -173,14 +198,22 @@ export function Hero() {
         <div className="relative mx-auto hidden lg:flex lg:flex-col lg:items-center">
           {/* Server-rendered static tier: crawlers and no-JS clients get the
               emblem plate. SignalPrism upgrades to WebGL after hydration. */}
-          <SignalPrism size={340} />
-          <Card variant="raised" className="mt-4 w-64">
-            <CardContent className="pt-4">
-              <div className="fs-label">Evidence records</div>
-              <div className="fs-data mt-1 text-lg font-semibold text-ink">sha256 provenance</div>
-              <p className="mt-0.5 text-2xs text-ink-muted">
-                every claim traceable to its source
+          <div className="fs-orbit-frame">
+            <SignalPrism size={340} />
+          </div>
+          <Card variant="raised" className="fs-memo mt-8 w-72">
+            <CardContent className="pt-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="fs-label">Evidence records</div>
+                <span className="fs-seal">Sealed</span>
+              </div>
+              <div className="fs-data mt-2 text-lg font-semibold text-ink">sha256 provenance</div>
+              <p className="mt-1 text-2xs leading-relaxed text-ink-muted">
+                every claim traceable to its source — no unsupported assertions.
               </p>
+              <div className="mt-3 border-t border-[var(--fs-border-subtle)] pt-3 fs-data text-2xs text-ink-faint">
+                claim → snapshot → hash → verdict
+              </div>
             </CardContent>
           </Card>
         </div>
@@ -216,17 +249,20 @@ const PROOF_ITEMS: Array<{ glyph: GlyphName; title: string; body: string }> = [
 
 export function ProofStrip() {
   return (
-    <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6" aria-label="Platform capabilities">
+    <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6" aria-label="Platform capabilities">
       <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {PROOF_ITEMS.map((item) => (
-          <li key={item.title} className="fs-panel fs-sheen flex flex-col gap-3 p-5">
-            <span
-              aria-hidden="true"
-              className="flex size-9 items-center justify-center rounded-lg bg-[var(--fs-surface-3)] text-[var(--fs-accent-fg)]"
-            >
-              <Glyph name={item.glyph} size={18} />
-            </span>
-            <h2 className="fs-brand text-sm font-semibold text-ink">{item.title}</h2>
+        {PROOF_ITEMS.map((item, index) => (
+          <li key={item.title} className="fs-panel fs-sheen fs-memo flex flex-col gap-3 p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                aria-hidden="true"
+                className="flex size-9 items-center justify-center rounded-lg bg-[var(--fs-surface-3)] text-[var(--fs-accent-fg)]"
+              >
+                <Glyph name={item.glyph} size={18} />
+              </span>
+              <span className="fs-data text-2xs text-ink-faint">0{index + 1}</span>
+            </div>
+            <h2 className="fs-brand text-base font-semibold text-ink">{item.title}</h2>
             <p className="text-xs leading-relaxed text-ink-muted">{item.body}</p>
           </li>
         ))}
@@ -263,7 +299,7 @@ const DIFFERENTIATOR_ROWS: Array<{ label: string; typical: string; ours: string 
 export function HomeDifferentiator() {
   return (
     <section className="mx-auto max-w-6xl px-4 pb-16 sm:px-6" aria-labelledby="differentiator-heading">
-      <div className="fs-panel overflow-hidden">
+      <div className="fs-panel fs-memo overflow-hidden">
         <div className="flex items-center justify-between border-b border-[var(--fs-border)] px-5 py-3">
           <h2 id="differentiator-heading" className="fs-label">
             The differentiator

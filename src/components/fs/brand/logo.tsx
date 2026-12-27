@@ -70,7 +70,7 @@ export interface WordmarkProps {
   className?: string;
 }
 
-/** Wordmark — Space Grotesk 700, -0.03em tracking, "Signal" in the accent. */
+/** Wordmark — Fraunces 700, -0.03em tracking, "Signal" in the accent. */
 export function LogoWordmark({ size = 17, mono = false, className }: WordmarkProps) {
   return (
     <span

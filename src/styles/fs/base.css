@@ -31,7 +31,9 @@
 
   body {
     margin: 0;
-    background: var(--fs-bg);
+    background-color: var(--fs-bg);
+    background-image: var(--fs-body-atmosphere);
+    background-attachment: fixed;
     color: var(--fs-text);
     font-family: var(--fs-font-sans);
     font-size: var(--fs-text-md);
@@ -152,7 +154,9 @@
 
 .fs-brand {
   font-family: var(--fs-font-brand);
-  letter-spacing: var(--fs-tracking-tight);
+  font-optical-sizing: auto;
+  font-variation-settings: "opsz" 144, "SOFT" 24;
+  letter-spacing: -0.025em;
 }
 
 .fs-data {
@@ -318,6 +322,142 @@
   background-size: 44px 44px;
   -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 0%, #000 30%, transparent 76%);
   mask-image: radial-gradient(ellipse 90% 70% at 50% 0%, #000 30%, transparent 76%);
+}
+
+/* Term-sheet ledger: wide vertical columns over fine horizontal rules. */
+.fs-ledger {
+  background-image:
+    linear-gradient(var(--fs-ledger-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--fs-ledger-line) 1px, transparent 1px),
+    linear-gradient(90deg, transparent 0 24%, var(--fs-ledger-rule) 24%, transparent calc(24% + 1px)),
+    linear-gradient(90deg, transparent 0 76%, var(--fs-ledger-rule) 76%, transparent calc(76% + 1px));
+  background-size: 100% 32px, 72px 100%, 100% 100%, 100% 100%;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.7) 55%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.7) 55%, transparent 100%);
+}
+
+/* Signal horizon: the hero's brass/cobalt glow over the ledger grid. */
+.fs-signal-horizon {
+  background-image:
+    var(--fs-gradient-horizon),
+    linear-gradient(var(--fs-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--fs-grid-line) 1px, transparent 1px);
+  background-size: auto, 100% 36px, 72px 100%;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.85) 60%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.85) 60%, transparent 100%);
+}
+
+/* Investment-memo surface: crop marks at the corners, brass hairline. */
+.fs-memo {
+  position: relative;
+  isolation: isolate;
+}
+.fs-memo::before,
+.fs-memo::after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  opacity: 0.7;
+  z-index: 1;
+}
+.fs-memo::before {
+  top: 5px;
+  left: 5px;
+  border-top: 1px solid var(--fs-accent);
+  border-left: 1px solid var(--fs-accent);
+}
+.fs-memo::after {
+  right: 5px;
+  bottom: 5px;
+  border-right: 1px solid var(--fs-accent);
+  border-bottom: 1px solid var(--fs-accent);
+}
+
+/* Brass seal — used sparingly for verified/provenance marks. */
+.fs-seal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: 1px solid var(--fs-accent-border);
+  border-radius: var(--fs-radius-full);
+  background: var(--fs-accent-subtle);
+  color: var(--fs-accent-fg);
+  font-family: var(--fs-font-mono);
+  font-size: var(--fs-text-2xs);
+  font-weight: var(--fs-weight-semibold);
+  letter-spacing: var(--fs-tracking-caps);
+  text-transform: uppercase;
+}
+
+/* Orbit frame — concentric rings around the Signal Prism hero object. */
+.fs-orbit-frame {
+  position: relative;
+  isolation: isolate;
+}
+.fs-orbit-frame::before,
+.fs-orbit-frame::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+.fs-orbit-frame::before {
+  width: 108%;
+  aspect-ratio: 1;
+  border: 1px solid var(--fs-border);
+}
+.fs-orbit-frame::after {
+  width: 124%;
+  aspect-ratio: 1;
+  border: 1px dashed var(--fs-border-subtle);
+  opacity: 0.8;
+}
+
+/* Deal tape — a slow editorial ticker of platform signals (never fake data). */
+.fs-deal-tape {
+  overflow: hidden;
+  border-block: 1px solid var(--fs-border);
+  background: color-mix(in srgb, var(--fs-surface) 74%, transparent);
+}
+.fs-deal-tape-track {
+  display: flex;
+  width: max-content;
+  animation: fs-ticker var(--fs-duration-ticker) linear infinite;
+}
+.fs-deal-tape:hover .fs-deal-tape-track {
+  animation-play-state: paused;
+}
+.fs-deal-tape-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 18px;
+  font-family: var(--fs-font-mono);
+  font-size: var(--fs-text-2xs);
+  font-weight: var(--fs-weight-semibold);
+  letter-spacing: var(--fs-tracking-caps);
+  text-transform: uppercase;
+  color: var(--fs-text-muted);
+  white-space: nowrap;
+}
+.fs-deal-tape-item::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--fs-accent);
+  transform: rotate(45deg);
+}
+
+@keyframes fs-ticker {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
 }
 
 /* ─── Skeletons / shimmer ──────────────────────────────────────────── */
@@ -494,7 +634,8 @@
     scroll-behavior: auto !important;
   }
   .fs-scan-line::after,
-  .fs-live-dot {
+  .fs-live-dot,
+  .fs-deal-tape-track {
     animation: none !important;
     display: none;
   }
@@ -511,7 +652,8 @@
   transition-duration: 0.01ms !important;
 }
 [data-motion="reduced"] .fs-scan-line::after,
-[data-motion="reduced"] .fs-live-dot { animation: none !important; display: none; }
+[data-motion="reduced"] .fs-live-dot,
+[data-motion="reduced"] .fs-deal-tape-track { animation: none !important; display: none; }
 
 /* ─── Safe areas & print ───────────────────────────────────────────── */
 

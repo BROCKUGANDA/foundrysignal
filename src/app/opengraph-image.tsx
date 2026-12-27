@@ -16,9 +16,9 @@ export default function OpengraphImage() {
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
-          background: "#080B12",
+          background: "#08100D",
           padding: 72,
-          fontFamily: "sans-serif",
+          fontFamily: "serif",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
@@ -27,38 +27,38 @@ export default function OpengraphImage() {
               width: 56,
               height: 56,
               borderRadius: 14,
-              background: "#64E5CB",
+              background: "#E2BD6C",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              color: "#06201A",
+              color: "#1E1304",
               fontSize: 32,
               fontWeight: 700,
             }}
           >
             FS
           </div>
-          <div style={{ color: "#EAF0F5", fontSize: 34, fontWeight: 700, letterSpacing: -1 }}>FoundrySignal</div>
-          <div style={{ color: "#8A99AB", fontSize: 22, marginLeft: 24 }}>Dubai · UAE</div>
+          <div style={{ color: "#E9F0EC", fontSize: 34, fontWeight: 700, letterSpacing: -1 }}>FoundrySignal</div>
+          <div style={{ color: "#879D92", fontSize: 22, marginLeft: 24 }}>Dubai · UAE</div>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div style={{ color: "#EAF0F5", fontSize: 68, fontWeight: 700, lineHeight: 1.08, letterSpacing: -2 }}>
+          <div style={{ color: "#E9F0EC", fontSize: 68, fontWeight: 700, lineHeight: 1.08, letterSpacing: -2 }}>
             See the builders.
           </div>
-          <div style={{ color: "#64E5CB", fontSize: 68, fontWeight: 700, lineHeight: 1.08, letterSpacing: -2 }}>
+          <div style={{ color: "#E2BD6C", fontSize: 68, fontWeight: 700, lineHeight: 1.08, letterSpacing: -2 }}>
             Verify the work.
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 14, color: "#8A99AB", fontSize: 26 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14, color: "#879D92", fontSize: 26 }}>
           <div
             style={{
               display: "flex",
               alignItems: "center",
               gap: 10,
-              border: "1px solid rgba(120,153,255,0.3)",
+              border: "1px solid rgba(226,189,108,0.35)",
               borderRadius: 999,
               padding: "10px 24px",
-              color: "#64E5CB",
+              color: "#E2BD6C",
               fontSize: 22,
             }}
           >
