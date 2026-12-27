@@ -62,9 +62,30 @@ async function checkRateLimit(key: string): Promise<void> {
  * it. Server-to-server calls (e.g. the billing webhook) send no Origin and
  * pass through. A Sec-Fetch-Site of cross-site is also rejected.
  */
+function configuredPublicHosts(): string[] {
+  const raw = [
+    process.env.APP_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.NEXT_PUBLIC_SITE_URL,
+    process.env.NEXTAUTH_URL,
+    ...(process.env.ALLOWED_ORIGINS ?? "").split(","),
+  ];
+  const hosts: string[] = [];
+  for (const value of raw) {
+    const trimmed = value?.trim();
+    if (!trimmed) continue;
+    try {
+      hosts.push(new URL(trimmed).host.toLowerCase());
+    } catch {
+      // ignore malformed configuration entries
+    }
+  }
+  return hosts;
+}
+
 function verifyMutationOrigin(req: NextRequest): void {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return;
-  const host = req.headers.get("host");
+  const host = req.headers.get("host")?.toLowerCase();
   const origin = req.headers.get("origin");
   const fetchSite = req.headers.get("sec-fetch-site");
 
@@ -74,11 +95,14 @@ function verifyMutationOrigin(req: NextRequest): void {
   if (origin && host) {
     let originHost: string | null = null;
     try {
-      originHost = new URL(origin).host;
+      originHost = new URL(origin).host.toLowerCase();
     } catch {
       originHost = null;
     }
-    if (originHost !== host) {
+    // Behind Cloudflare/Render the Host header may be the provider hostname
+    // while browsers send the configured custom-domain Origin. Accept the
+    // deployment's configured public hosts in addition to the request host.
+    if (!originHost || (originHost !== host && !configuredPublicHosts().includes(originHost))) {
       throw new ApiHttpError("FORBIDDEN", "Origin does not match request host.", false);
     }
   }
