@@ -30,6 +30,7 @@ export function getRoleWorkspace(
     canModerate,
     navigation: [
       "dashboard",
+      "entitlements",
       ...PERSONAS[persona].priorities,
       "issuer",
       ...(options.rooms ? (["rooms"] as Section[]) : []),

@@ -2,8 +2,6 @@
 
 // Typed API client — consumes the ApiResponse envelope, surfaces error codes.
 import type { ApiResponse } from "@/lib/contracts/api";
-import { isDemoActive } from "@/lib/demo/store";
-import { demoRequest } from "@/lib/demo/api";
 
 export class ApiClientError extends Error {
   constructor(
@@ -18,8 +16,6 @@ export class ApiClientError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // Demo sandbox: answer locally. No fetch, no cookie, no server process.
-  if (isDemoActive()) return demoRequest<T>(path, init);
   let res: Response;
   try {
     res = await fetch(path, {

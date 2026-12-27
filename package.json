@@ -14,7 +14,6 @@
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset",
     "db:seed-portfolio": "bun scripts/seed-portfolio.ts",
-    "db:seed-roles": "bun scripts/seed-roles.ts",
     "billing:paystack:setup": "bun scripts/paystack-setup.ts",
     "typecheck": "tsc --noEmit",
     "check:solana-mainnet": "bun scripts/solana-mainnet-check.ts",

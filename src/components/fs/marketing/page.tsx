@@ -429,10 +429,10 @@ async function PricingSSR() {
       </ul>
 
       <p className="mt-6 text-2xs leading-relaxed text-ink-faint">
-        Checkout is hosted by Paystack and availability depends on deployment configuration; it
-        surfaces a configuration-required state rather than simulating payments. Paid research
-        services, issuer services and trading features additionally require independent legal
-        review gates before activation.
+        New accounts start with a 2-day Researcher trial. Checkout is hosted by Paystack and
+        availability depends on deployment configuration; it surfaces a configuration-required
+        state rather than simulating payments. Paid research services, issuer services and trading
+        features additionally require independent legal review gates before activation.
       </p>
     </section>
     </>

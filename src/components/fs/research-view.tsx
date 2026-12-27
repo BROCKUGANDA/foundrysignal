@@ -31,8 +31,6 @@ import {
 } from "@/components/fs";
 import { api, type Capabilities, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
-import { isDemoActive } from "@/lib/demo/store";
-import { downloadDemoReport } from "@/lib/demo/export";
 import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
 
 interface RunState {
@@ -137,11 +135,6 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
   });
 
   const exportReport = async (reportId: string) => {
-    if (isDemoActive()) {
-      downloadDemoReport(reportId);
-      toast.success("Demo report exported locally — no server call was made.");
-      return;
-    }
     try {
       const res = await fetch(`/api/v1/reports/${reportId}/export`, { credentials: "same-origin" });
       if (!res.ok) {

@@ -11,7 +11,7 @@ describe("role workspace", () => {
       const workspace = getRoleWorkspace({ ...account, userType });
       expect(workspace.persona).toBe(userType);
       titles.add(workspace.title);
-      for (const section of ["discover", "research", "watchlists", "markets", "settings"]) {
+      for (const section of ["discover", "research", "watchlists", "markets", "entitlements", "settings"]) {
         expect(workspace.navigation).toContain(section);
       }
       expect(workspace.canEditWorkspace).toBe(false);
@@ -49,5 +49,12 @@ describe("role workspace", () => {
   test("dashboard deep links round trip", () => {
     expect(sectionToPath("dashboard")).toBe("/dashboard");
     expect(pathToSection("/dashboard", "")?.section).toBe("dashboard");
+  });
+
+  test("entitlements route exists while demo and simulations routes are removed", () => {
+    expect(sectionToPath("entitlements")).toBe("/entitlements");
+    expect(pathToSection("/entitlements", "")?.section).toBe("entitlements");
+    expect(pathToSection("/demo", "")).toBeNull();
+    expect(pathToSection("/simulations", "")).toBeNull();
   });
 });

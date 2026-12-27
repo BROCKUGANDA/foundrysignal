@@ -181,8 +181,9 @@ export async function registerUser(input: unknown, ip: string) {
     data: { name: name ? `${name}'s workspace` : "Personal workspace", slug: slugifyWorkspace(`ws-${user.id.slice(-8)}`), kind: "PERSONAL" },
   });
   await db.membership.create({ data: { workspaceId: ws.id, userId: user.id, role: "OWNER" } });
-  // Trial: grant a 14-day Researcher plan so new accounts can exercise paid
-  // capabilities before converting. Falls back to Explorer if seeding fails.
+  // Trial: grant a 2-day Researcher plan (second-lowest tier) so new accounts
+  // can exercise paid capabilities before converting. Falls back to Explorer
+  // if seeding fails.
   try {
     await ensurePlans();
     const trialPlan = await db.plan.findUnique({ where: { code: "RESEARCHER" } });
@@ -193,7 +194,7 @@ export async function registerUser(input: unknown, ip: string) {
           planId: trialPlan.id,
           status: "TRIALING",
           provider: "none",
-          currentPeriodEnd: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+          currentPeriodEnd: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
         },
       });
     }

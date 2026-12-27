@@ -39,6 +39,7 @@ const PLATFORM_NAV: NavEntry[] = [
   { section: "research", label: "Analyst", glyph: "research", hint: "Evidence-grounded reports" },
   { section: "watchlists", label: "Watchlists", glyph: "watchlist", hint: "Tracked ventures" },
   { section: "markets", label: "Markets", glyph: "market", hint: "Token and market data" },
+  { section: "entitlements", label: "Entitlements", glyph: "attestation", hint: "Plan capabilities and usage" },
   { section: "issuer", label: "Issuer", glyph: "attestation", hint: "Claim and update your project" },
   { section: "rooms", label: "Rooms", glyph: "evidence", hint: "Team research rooms" },
 ];
@@ -49,17 +50,11 @@ export function AppShell({
   account,
   onLogout,
   alertCount,
-  banner,
-  demoMode = false,
   children,
 }: {
   account: AccountState;
   onLogout: () => void;
   alertCount: number;
-  /** Sandbox notice rendered above every view (demo mode only). */
-  banner?: React.ReactNode;
-  /** Adds the simulations surface to navigation (demo mode only). */
-  demoMode?: boolean;
   children: React.ReactNode;
 }) {
   const section = useApp((s) => s.section);
@@ -88,9 +83,8 @@ export function AppShell({
     ...PLATFORM_NAV,
     ...ACCOUNT_NAV,
     { section: "admin", label: "Admin", glyph: "risk" },
-    ...(demoMode ? [{ section: "simulations" as const, label: "Simulations", glyph: "risk" as const }] : []),
   ];
-  const navigation = demoMode ? [...workspace.navigation, "simulations" as const] : workspace.navigation;
+  const navigation = workspace.navigation;
   const navEntries = navigation.flatMap((target) => availableEntries.filter((entry) => entry.section === target));
   const platformEntries = navEntries.filter((entry) => entry.section !== "settings" && entry.section !== "admin");
 
@@ -317,7 +311,6 @@ export function AppShell({
 
         <main id="fs-main" className="flex-1 px-3 pb-24 pt-16 sm:px-6 lg:pb-8 lg:pt-6">
           <div className="fs-surface-in">
-            {banner}
             {children}
           </div>
         </main>

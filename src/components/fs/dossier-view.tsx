@@ -46,8 +46,6 @@ import {
 } from "@/components/fs";
 import { api, type AccountState, type Dossier, type EvidenceRecord } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
-import { isDemoActive } from "@/lib/demo/store";
-import { downloadDemoReport } from "@/lib/demo/export";
 import { CHAIN_REGISTRY, type ChainReference } from "@/lib/chains/registry";
 
 interface ChainAssetAssociation {
@@ -1356,10 +1354,6 @@ function ReportsTab({ dossier }: { dossier: Dossier }) {
   // JSON envelopes only — the export endpoint returns markdown, not JSON.
   const exportReport = useMutation({
     mutationFn: async (reportId: string) => {
-      if (isDemoActive()) {
-        downloadDemoReport(reportId);
-        return;
-      }
       const res = await fetch(`/api/v1/reports/${reportId}/export`, { credentials: "same-origin" });
       if (!res.ok) {
         let message = "Export failed.";

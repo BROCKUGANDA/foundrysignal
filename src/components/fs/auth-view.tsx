@@ -29,7 +29,6 @@ function stripAuthQuery() {
 }
 
 export function AuthView({ onAuthenticated }: { onAuthenticated: (account: AccountState) => void }) {
-  const navigate = useApp((s) => s.navigate);
   const params = useApp((s) => s.params);
   const inviteToken = params.invite;
   const resetToken = params.reset;
@@ -273,7 +272,7 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
             </div>
             <p className="text-xs leading-relaxed text-ink-muted">
               {mode === "register" &&
-                "Create your account and tell us who you are — investor, founder, analyst or LP. Your email is stored hashed for lookup; sessions are server-side and revocable."}
+                "Create your account and tell us who you are — investor, founder, analyst or LP. New accounts start with a 2-day Researcher trial. Your email is stored hashed for lookup; sessions are server-side and revocable."}
               {mode === "login" && "Sign in to your research workspace."}
               {mode === "mfa" && "Enter the six-digit code from your authenticator app. Your password was accepted; this is the second step."}
               {mode === "reset" && "Choose a new password for your account."}
@@ -611,14 +610,6 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
             </CardContent>
           </Card>
 
-          <Button
-            type="button"
-            variant="link"
-            className="w-full justify-center text-xs"
-            onClick={() => navigate("demo")}
-          >
-            Just looking around? Explore the platform in demo mode
-          </Button>
         </div>
       </main>
     </div>

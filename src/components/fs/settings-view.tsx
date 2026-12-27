@@ -37,8 +37,7 @@ import { DeveloperSettings } from "@/components/fs/developer-settings";
 import { USER_TYPES, USER_TYPE_LABELS } from "@/lib/contracts/api";
 import { useApp } from "@/lib/client/store";
 import { planFeatureBullets } from "@/lib/domain/billing/plan-copy";
-import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
-import { isDemoActive } from "@/lib/demo/store";
+import { hasEntitlement, useEntitlements, USAGE_LABELS, usageText, type UsageMetric } from "@/lib/client/entitlements";
 
 interface CapEntry {
   available: boolean;
@@ -72,13 +71,6 @@ interface CheckoutPlan {
   enterprise: boolean;
   supportTier: "STANDARD" | "DEDICATED";
   entitlements: Record<string, unknown>;
-}
-
-interface UsageMetric {
-  key: string;
-  used: number;
-  limit: number;
-  remaining: number | null;
 }
 
 interface BillingStatus {
@@ -159,15 +151,6 @@ interface TeamPayload {
   invitations: TeamInvitation[];
 }
 
-const USAGE_LABELS: Record<string, string> = {
-  ventureRegistrations: "Venture registrations",
-  researchRunsPerMonth: "AI research runs (30d)",
-  watchlists: "Watchlists",
-  savedSearches: "Saved searches",
-  seats: "Seats",
-  apiMonthlyCalls: "API calls (30d)",
-};
-
 const PROVIDER_TONE: Record<string, BadgeTone> = {
   HEALTHY: "success",
   RATE_LIMITED: "warning",
@@ -200,11 +183,6 @@ function CapRow({ capKey, entry }: { capKey: string; entry: CapEntry }) {
 
 function priceDisplay(micros: number): string {
   return `$${(micros / 1_000_000).toFixed(2)}`;
-}
-
-function usageText(metric: UsageMetric): string {
-  if (metric.limit === -1) return `${metric.used} / Unlimited`;
-  return `${metric.used} / ${metric.limit}`;
 }
 
 /**
@@ -644,35 +622,13 @@ function AuditExportSection({ account, canManage }: { account: AccountState; can
             </p>
           </div>
           {allowed ? (
-            isDemoActive() ? (
-              <button
-                type="button"
-                onClick={() => {
-                  const csv = [
-                    "createdAt,action,actor,summary",
-                    `${new Date().toISOString()},DEMO_AUDIT_EVENT,demo-user,"Demo workspace audit row — no server call was made."`,
-                  ].join("\n");
-                  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-                  const link = document.createElement("a");
-                  link.href = url;
-                  link.download = `foundrysignal-demo-audit-${new Date().toISOString().slice(0, 10)}.csv`;
-                  link.click();
-                  URL.revokeObjectURL(url);
-                  toast.success("Demo audit CSV downloaded locally");
-                }}
-                className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary transition-colors duration-fast hover:border-[var(--fs-border-strong)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus-ring)]"
-              >
-                Export CSV
-              </button>
-            ) : (
-              <a
-                href={`/api/v1/workspaces/${account.activeWorkspaceId}/audit/export?format=csv`}
-                download
-                className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary transition-colors duration-fast hover:border-[var(--fs-border-strong)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus-ring)]"
-              >
-                Export CSV
-              </a>
-            )
+            <a
+              href={`/api/v1/workspaces/${account.activeWorkspaceId}/audit/export?format=csv`}
+              download
+              className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary transition-colors duration-fast hover:border-[var(--fs-border-strong)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus-ring)]"
+            >
+              Export CSV
+            </a>
           ) : (
             <Badge tone="warning">Team plan required</Badge>
           )}

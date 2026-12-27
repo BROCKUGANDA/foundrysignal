@@ -3,7 +3,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/client/api";
 import type { CurrentPlan, Entitlements } from "@/lib/domain/billing/entitlements";
-import type { UsageSummary } from "@/lib/domain/billing/usage";
+import type { UsageMetric, UsageSummary } from "@/lib/domain/billing/usage";
+
+export type { UsageMetric };
+
+export const USAGE_LABELS: Record<string, string> = {
+  ventureRegistrations: "Venture registrations",
+  researchRunsPerMonth: "AI research runs (30d)",
+  watchlists: "Watchlists",
+  savedSearches: "Saved searches",
+  seats: "Seats",
+  apiMonthlyCalls: "API calls (30d)",
+};
+
+export function usageText(metric: UsageMetric): string {
+  if (metric.limit === -1) return `${metric.used} / Unlimited`;
+  return `${metric.used} / ${metric.limit}`;
+}
 
 export interface EntitlementsResponse {
   plan: CurrentPlan;
