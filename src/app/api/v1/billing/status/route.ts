@@ -1,44 +1,54 @@
 import { handler, ok } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
-import { getWorkspaceSubscription } from "@/lib/domain/billing/stripe";
-import { getCheckoutConfig } from "@/lib/domain/billing/crypto";
+import {
+  getPaystackStatus,
+  getWorkspaceSubscription,
+} from "@/lib/domain/billing/paystack";
+import { currentPlan } from "@/lib/domain/billing/entitlements";
+import { getUsageSummary } from "@/lib/domain/billing/usage";
 import { listActivePlans } from "@/lib/domain/billing/plans";
 
 /**
- * Billing state for the caller's own workspace: purchasable plans + the
- * workspace's subscription. Workspace ADMIN+ only — a VIEWER/ANALYST never
- * sees billing internals. Deployment-level details (destination wallet, exact
- * missing env names) are platform-administrator-only; workspace admins get the
- * same "is checkout available" answer without env-var disclosure.
+ * Billing state for the caller's own workspace: purchasable paid plans,
+ * effective plan/entitlements/usage, latest subscription, and Paystack
+ * configuration. Workspace ADMIN+ only — deployment env names are
+ * platform-administrator-only.
  */
 export const GET = handler(async ({ requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
   const isPlatformAdmin = ctx.platformRole === "PLATFORM_ADMIN" || ctx.platformRole === "MODERATOR";
 
-  const config = getCheckoutConfig();
-  const plans = (await listActivePlans())
-    .filter((p) => p.monthlyPriceMicros >= 0)
-    .map((p) => ({ code: p.code, name: p.name, monthlyPriceMicros: p.monthlyPriceMicros, currency: p.currency }));
-  const subscription = await getWorkspaceSubscription(ctx.workspaceId);
+  const [status, allPlans, subscription, plan] = await Promise.all([
+    getPaystackStatus(),
+    listActivePlans(),
+    getWorkspaceSubscription(ctx.workspaceId),
+    currentPlan(ctx.workspaceId),
+  ]);
+  const usage = await getUsageSummary(ctx.workspaceId, plan.entitlements);
+  const plans = allPlans.filter((p) => p.monthlyPriceMicros > 0);
+  const configured = status.configured;
+  const note = configured
+    ? "Paystack checkout is live: hosted checkout, signature-verified webhooks, and monthly renewal."
+    : isPlatformAdmin
+      ? `Paystack billing is not fully configured. Missing: ${status.missingEnv.join(", ") || "none"}. Unconfigured plans: ${status.unconfiguredPlans.join(", ") || "none"}. Run: bun run billing:paystack:setup`
+      : "Paystack checkout is not enabled on this deployment yet.";
 
   return {
     payload: ok(
       {
         workspace: {
-          provider: config.provider,
-          configured: config.configured,
-          checkoutReady: config.checkoutReady,
-          mint: config.mint,
-          // Explicit configuration gap — never a silent "payments coming soon".
-          // Env-var names are deployment internals: platform admins only.
-          note: config.configured
-            ? "USDC checkout live: intents settle on Solana and are verified onchain before entitlement."
-            : isPlatformAdmin
-              ? "USDC checkout not configured: set PAYOUT_WALLET to the platform USDC receiving wallet."
-              : "USDC checkout is not enabled on this deployment yet.",
-          ...(isPlatformAdmin ? { destination: config.destination, missingEnv: config.missingEnv } : {}),
+          provider: status.provider,
+          configured,
+          checkoutReady: status.checkoutReady,
+          webhookReady: status.webhookReady,
+          currency: status.currency,
+          note,
+          ...(isPlatformAdmin ? { missingEnv: status.missingEnv, unconfiguredPlans: status.unconfiguredPlans } : {}),
           subscription,
+          plan,
+          entitlements: plan.entitlements,
+          usage,
         },
         plans,
       },

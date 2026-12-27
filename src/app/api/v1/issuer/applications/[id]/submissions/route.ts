@@ -73,6 +73,7 @@ export const POST = handler(async ({ req, requestId }) => {
   });
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "ISSUER_SUBMISSION_CREATED",
     targetType: "IssuerSubmission",
     targetId: submission.id,

@@ -1,12 +1,15 @@
 import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { resolveSession } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
+import { assertVentureVisible } from "@/lib/domain/ventures/access";
 
 export const GET = handler(async ({ requestId, req }) => {
   // Guest discovery: a PUBLIC venture dossier is readable without an account
   // (spec 5B). Non-public ventures stay behind a signed-in session, and the
   // not-found error is used for both cases so existence is not leaked.
   const session = await resolveSession();
+  const ctx = session ? await requireAuth({ allowUnacceptedTerms: true }) : null;
   const slug = req.nextUrl.pathname.split("/")[4]; // /api/v1/ventures/{slug}
   const venture = await db.venture.findUnique({
     where: { slug },
@@ -32,17 +35,17 @@ export const GET = handler(async ({ requestId, req }) => {
     },
   });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
-  if (venture.visibility !== "PUBLIC" && !session) {
-    throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
-  }
+  await assertVentureVisible(ctx, venture);
 
   const evidenceCount = await db.evidenceSource.count({ where: { ventureId: venture.id } });
-  const researchRuns = await db.researchRun.findMany({
-    where: { ventureId: venture.id },
-    orderBy: { createdAt: "desc" },
-    take: 10,
-    include: { report: true },
-  });
+  const researchRuns = ctx
+    ? await db.researchRun.findMany({
+        where: { ventureId: venture.id, workspaceId: ctx.workspaceId },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+        include: { report: true },
+      })
+    : [];
 
   return {
     payload: ok(
@@ -149,7 +152,13 @@ export const GET = handler(async ({ requestId, req }) => {
           asOf: m.asOf.toISOString(),
         })),
         history: venture.historyEvents.map((h) => ({ kind: h.kind, summary: h.summary, observedAt: h.observedAt.toISOString() })),
-        disputes: venture.disputes,
+        disputes: venture.disputes.map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          statement: d.statement,
+          resolution: d.resolution,
+          createdAt: d.createdAt.toISOString(),
+        })),
         evidenceCount,
         research: researchRuns.map((rr) => ({
           id: rr.id,

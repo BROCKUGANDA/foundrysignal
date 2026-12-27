@@ -21,8 +21,16 @@ function unauthorized(): NextResponse {
 export const GET = handler(async ({ req }) => {
   if (!scimAuthorized(req.headers.get("authorization"))) return unauthorized();
   const sp = req.nextUrl.searchParams;
-  const startIndex = sp.get("startIndex") ? Number(sp.get("startIndex")) : undefined;
-  const count = sp.get("count") ? Number(sp.get("count")) : undefined;
+  const startRaw = sp.get("startIndex");
+  const countRaw = sp.get("count");
+  const startIndex = startRaw === null ? undefined : Number(startRaw);
+  const count = countRaw === null ? undefined : Number(countRaw);
+  if (startRaw !== null && (startIndex === undefined || !Number.isInteger(startIndex) || startIndex < 1)) {
+    return scimResponse(400, { schemas: [SCIM_ERROR_SCHEMA], status: 400, detail: "startIndex must be a positive integer." });
+  }
+  if (countRaw !== null && (count === undefined || !Number.isInteger(count) || count < 1 || count > 200)) {
+    return scimResponse(400, { schemas: [SCIM_ERROR_SCHEMA], status: 400, detail: "count must be an integer between 1 and 200." });
+  }
   const result = await listScimUsers({ filter: sp.get("filter"), startIndex, count });
   if (result.error) return scimResponse(result.error.status, { schemas: [SCIM_ERROR_SCHEMA], ...result.error });
   return scimResponse(200, result.list);

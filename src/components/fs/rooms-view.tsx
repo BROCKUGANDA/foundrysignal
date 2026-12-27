@@ -20,7 +20,7 @@ import {
   toast,
   type BadgeTone,
 } from "@/components/fs";
-import { api } from "@/lib/client/api";
+import { api, ApiClientError, type ListResponse } from "@/lib/client/api";
 
 interface RoomSummary {
   id: string;
@@ -55,8 +55,15 @@ export function ResearchRoomsView() {
   const [message, setMessage] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [taskTitle, setTaskTitle] = useState("");
+  const [ventureToAdd, setVentureToAdd] = useState("");
 
   const rooms = useQuery({ queryKey: ["rooms"], queryFn: () => api.get<RoomSummary[]>("/api/v1/rooms") });
+  const ventures = useQuery({
+    queryKey: ["ventures", "all"],
+    queryFn: () => api.get<ListResponse>("/api/v1/ventures?limit=60"),
+  });
+  const isUpgradeRequired =
+    rooms.isError && rooms.error instanceof ApiClientError && (rooms.error.code === "PAYMENT_REQUIRED" || rooms.error.status === 402);
   const detail = useQuery({
     queryKey: ["room", selected],
     queryFn: () => api.get<RoomDetail>(`/api/v1/rooms/${selected}`),
@@ -108,6 +115,22 @@ export function ResearchRoomsView() {
     onError: (e) => toast.apiError("Assignment not created", e),
   });
 
+  const addVenture = useMutation({
+    mutationFn: () => api.post(`/api/v1/rooms/${selected}/activity`, { kind: "VENTURE", ventureId: ventureToAdd }),
+    onSuccess: () => {
+      setVentureToAdd("");
+      invalidate();
+      toast.success("Venture added to the room collection");
+    },
+    onError: (e) => toast.apiError("Venture not added", e),
+  });
+
+  const removeVenture = useMutation({
+    mutationFn: (ventureId: string) => api.del(`/api/v1/rooms/${selected}/activity?ventureId=${encodeURIComponent(ventureId)}`),
+    onSuccess: () => invalidate(),
+    onError: (e) => toast.apiError("Venture not removed", e),
+  });
+
   const moveTask = useMutation({
     mutationFn: (payload: { id: string; status: string }) => api.patch(`/api/v1/rooms/${selected}/assignments`, payload),
     onSuccess: () => invalidate(),
@@ -124,6 +147,19 @@ export function ResearchRoomsView() {
         </p>
       </header>
 
+      {isUpgradeRequired ? (
+        <Card>
+          <CardContent className="flex flex-col items-start gap-3">
+            <div className="text-sm font-semibold text-ink">Research rooms require the Professional plan</div>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              {rooms.error instanceof Error ? rooms.error.message : "Upgrade your plan to create private team research rooms."}
+            </p>
+            <Button asChild size="sm">
+              <a href="/settings">View plans &amp; upgrade</a>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
       <SectionShell title="Your rooms" glyph="research" id="fs-rooms">
         <div className="mb-3 flex flex-wrap gap-2">
           <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New room name" aria-label="New room name" maxLength={120} className="max-w-xs" />
@@ -154,8 +190,9 @@ export function ResearchRoomsView() {
           ))}
         </div>
       </SectionShell>
+      )}
 
-      {selected && (
+      {selected && !isUpgradeRequired && (
         <SectionShell title={detail.data?.name ?? "Room"} glyph="evidence" id="fs-room-detail" state={detail.isLoading ? "loading" : undefined}>
           {detail.isError && <ErrorState title="Room unavailable" message={(detail.error as Error).message} onRetry={() => detail.refetch()} />}
           {detail.data && (
@@ -207,11 +244,37 @@ export function ResearchRoomsView() {
                   {detail.data.collection.length === 0 && <p className="text-xs text-ink-muted">Nothing collected yet.</p>}
                   <ul className="flex flex-col gap-1.5">
                     {detail.data.collection.map((c) => (
-                      <li key={c.venture.id} className="text-xs text-ink">
-                        {c.venture.name} <span className="fs-data text-2xs text-ink-faint">/{c.venture.slug}</span>
+                      <li key={c.venture.id} className="flex items-center justify-between gap-2 text-xs text-ink">
+                        <span>
+                          {c.venture.name} <span className="fs-data text-2xs text-ink-faint">/{c.venture.slug}</span>
+                        </span>
+                        {["OWNER", "REVIEWER"].includes(detail.data.myRole) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            loading={removeVenture.isPending && removeVenture.variables === c.venture.id}
+                            onClick={() => removeVenture.mutate(c.venture.id)}
+                          >
+                            Remove
+                          </Button>
+                        )}
                       </li>
                     ))}
                   </ul>
+                  {["OWNER", "REVIEWER"].includes(detail.data.myRole) && (
+                    <div className="flex gap-2">
+                      <Select
+                        value={ventureToAdd}
+                        onValueChange={setVentureToAdd}
+                        options={(ventures.data?.items ?? []).map((v) => ({ value: v.id, label: v.name }))}
+                        placeholder={ventures.isLoading ? "Loading ventures…" : "Add a visible venture"}
+                        aria-label="Add a venture to the room collection"
+                      />
+                      <Button size="sm" variant="outline" disabled={!ventureToAdd} loading={addVenture.isPending} onClick={() => addVenture.mutate()}>
+                        Add
+                      </Button>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
 
@@ -235,6 +298,9 @@ export function ResearchRoomsView() {
                               <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "APPROVED" })}>Approve</Button>
                               <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "CHANGES_REQUESTED" })}>Request changes</Button>
                             </>
+                          )}
+                          {a.status === "CHANGES_REQUESTED" && (
+                            <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "IN_PROGRESS" })}>Resume</Button>
                           )}
                         </div>
                       </li>

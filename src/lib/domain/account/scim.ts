@@ -1,15 +1,21 @@
 // SCIM 2.0 user provisioning (RFC 7643/7644) for enterprise IdPs.
 //
 // Scope: the Users resource only (no Groups). Provisioned users join
-// SSO_DEFAULT_WORKSPACE_ID when configured (role SSO_DEFAULT_ROLE, default
-// ANALYST). Deprovisioning (PATCH active=false or DELETE) SUSPENDS the account
-// and revokes its sessions; research records are never destroyed by an IdP.
+// SSO_DEFAULT_WORKSPACE_ID (role SSO_DEFAULT_ROLE, default ANALYST) after the
+// workspace's Enterprise ssoScim entitlement and seat cap are checked.
+// Deprovisioning (PATCH active=false or DELETE) SUSPENDS the account and
+// revokes sessions/API keys/pending auth tokens; research records are never
+// destroyed by an IdP.
 //
 // Auth: Authorization: Bearer $SCIM_TOKEN, compared in constant time.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
+import { ApiHttpError } from "@/lib/contracts/http";
 import { emailHash, hashPassword } from "@/lib/auth/session";
+import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
+import { assertSeatAvailable } from "@/lib/domain/workspaces/seats";
 
 export const SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
 export const SCIM_LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
@@ -56,24 +62,30 @@ function toScim(user: {
     userName: user.email,
     name: { givenName: givenName ?? "", familyName: rest.join(" ") },
     emails: [{ value: user.email, primary: true }],
-    // SCIM `active` mirrors the platform status: only ACTIVE can sign in.
     active: user.status === "ACTIVE",
     meta: { resourceType: "User", created: user.createdAt.toISOString(), lastModified: user.updatedAt.toISOString() },
   };
 }
 
-async function ensureSsoMembership(userId: string): Promise<void> {
+async function scimWorkspace(): Promise<{ workspaceId: string } | { error: ScimError }> {
   const workspaceId = process.env.SSO_DEFAULT_WORKSPACE_ID?.trim();
-  if (!workspaceId) return;
-  const workspace = await db.workspace.findUnique({ where: { id: workspaceId } });
-  if (!workspace) return;
-  const role = (["OWNER", "ADMIN", "ANALYST", "VIEWER"] as const).includes(
-    (process.env.SSO_DEFAULT_ROLE ?? "").toUpperCase() as "OWNER" | "ADMIN" | "ANALYST" | "VIEWER",
-  )
-    ? (process.env.SSO_DEFAULT_ROLE ?? "ANALYST").toUpperCase()
-    : "ANALYST";
-  const existing = await db.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId } } });
-  if (!existing) await db.membership.create({ data: { workspaceId, userId, role } });
+  if (!workspaceId) {
+    return { error: { status: 403, detail: "SCIM is not enabled: SSO_DEFAULT_WORKSPACE_ID is not configured." } };
+  }
+  const workspace = await db.workspace.findUnique({ where: { id: workspaceId }, select: { id: true } });
+  if (!workspace) {
+    return { error: { status: 403, detail: "SCIM workspace does not exist." } };
+  }
+  const entitlements = await getEntitlements(workspaceId);
+  if (!isEntitled(entitlements, "ssoScim")) {
+    return { error: { status: 403, detail: "SCIM is not enabled for this workspace's plan." } };
+  }
+  return { workspaceId };
+}
+
+function defaultRole(): string {
+  const configured = (process.env.SSO_DEFAULT_ROLE ?? "ANALYST").toUpperCase();
+  return ["OWNER", "ADMIN", "ANALYST", "VIEWER"].includes(configured) ? configured : "ANALYST";
 }
 
 function parseEmail(value: unknown): string | null {
@@ -83,6 +95,10 @@ function parseEmail(value: unknown): string | null {
 }
 
 export async function createScimUser(body: Record<string, unknown>): Promise<{ status: number; resource?: ScimUserResource; error?: ScimError }> {
+  const workspaceResult = await scimWorkspace();
+  if ("error" in workspaceResult) return { status: workspaceResult.error.status, error: workspaceResult.error };
+  const workspaceId = workspaceResult.workspaceId;
+
   const email =
     parseEmail(body.userName) ??
     (Array.isArray(body.emails) ? parseEmail((body.emails as Array<{ value?: unknown }>).find((e) => e?.value)?.value) : null);
@@ -90,30 +106,42 @@ export async function createScimUser(body: Record<string, unknown>): Promise<{ s
 
   const existing = await db.user.findUnique({ where: { emailHash: emailHash(email) } });
   if (existing) {
-    return { status: 409, error: { status: 409, detail: "A user with that userName already exists.", } };
+    return { status: 409, error: { status: 409, detail: "A user with that userName already exists." } };
   }
 
   const name =
     typeof body.name === "object" && body.name
       ? [((body.name as Record<string, unknown>).givenName ?? ""), ((body.name as Record<string, unknown>).familyName ?? "")].filter(Boolean).join(" ")
       : undefined;
+  const passwordHash = await hashPassword(randomBytes(24).toString("base64url"));
 
-  const user = await db.user.create({
-    data: {
-      email,
-      emailHash: emailHash(email),
-      passwordHash: await hashPassword(randomBytes(24).toString("base64url")),
-      name: name || null,
-      platformRole: "USER",
-      userType: "VENTURE_INVESTOR",
-      emailVerifiedAt: new Date(), // the IdP asserted the identity
-    },
-  });
-  await ensureSsoMembership(user.id);
-  await db.auditEvent.create({
-    data: { action: "SCIM_USER_PROVISION", targetType: "USER", targetId: user.id, summary: `SCIM provisioned ${email}` },
-  });
-  return { status: 201, resource: toScim(user) };
+  try {
+    const user = await withWorkspaceLock(workspaceId, async (tx) => {
+      await assertSeatAvailable(tx, workspaceId);
+      const created = await tx.user.create({
+        data: {
+          email,
+          emailHash: emailHash(email),
+          passwordHash,
+          name: name || null,
+          platformRole: "USER",
+          userType: "VENTURE_INVESTOR",
+          emailVerifiedAt: new Date(), // the IdP asserted the identity
+        },
+      });
+      await tx.membership.create({ data: { workspaceId, userId: created.id, role: defaultRole() } });
+      return created;
+    });
+    await db.auditEvent.create({
+      data: { action: "SCIM_USER_PROVISION", workspaceId, targetType: "USER", targetId: user.id, summary: `SCIM provisioned ${email}` },
+    });
+    return { status: 201, resource: toScim(user) };
+  } catch (err) {
+    if (err instanceof ApiHttpError) {
+      return { status: 403, error: { status: 403, detail: err.message } };
+    }
+    throw err;
+  }
 }
 
 export async function listScimUsers(query: {
@@ -121,7 +149,13 @@ export async function listScimUsers(query: {
   startIndex?: number;
   count?: number;
 }): Promise<{ status: number; list?: Record<string, unknown>; error?: ScimError }> {
-  const where: { emailHash?: string; status?: string } = {};
+  const workspaceResult = await scimWorkspace();
+  if ("error" in workspaceResult) return { status: workspaceResult.error.status, error: workspaceResult.error };
+  const workspaceId = workspaceResult.workspaceId;
+
+  const where: { emailHash?: string; memberships: { some: { workspaceId: string } } } = {
+    memberships: { some: { workspaceId } },
+  };
   if (query.filter) {
     const match = /^\s*userName\s+eq\s+"([^"]+)"\s*$/i.exec(query.filter);
     if (!match) {
@@ -148,22 +182,42 @@ export async function listScimUsers(query: {
 }
 
 export async function getScimUser(id: string): Promise<{ status: number; resource?: ScimUserResource; error?: ScimError }> {
-  const user = await db.user.findUnique({ where: { id } });
+  const workspaceResult = await scimWorkspace();
+  if ("error" in workspaceResult) return { status: workspaceResult.error.status, error: workspaceResult.error };
+  const user = await db.user.findFirst({
+    where: { id, memberships: { some: { workspaceId: workspaceResult.workspaceId } } },
+  });
   if (!user) return { status: 404, error: { status: 404, detail: "User not found." } };
   return { status: 200, resource: toScim(user) };
 }
 
-/** Sets `active` and revokes sessions on deactivation. IdP DELETE is soft. */
+/** Sets `active`; deactivation revokes sessions, API keys and pending auth state. */
 async function setActive(id: string, active: boolean): Promise<{ status: number; resource?: ScimUserResource; error?: ScimError }> {
-  const user = await db.user.findUnique({ where: { id } });
+  const workspaceResult = await scimWorkspace();
+  if ("error" in workspaceResult) return { status: workspaceResult.error.status, error: workspaceResult.error };
+  const workspaceId = workspaceResult.workspaceId;
+
+  const user = await db.user.findFirst({
+    where: { id, memberships: { some: { workspaceId } } },
+  });
   if (!user) return { status: 404, error: { status: 404, detail: "User not found." } };
+  if (active && user.status === "DELETED") {
+    return { status: 409, error: { status: 409, detail: "A deleted account cannot be reactivated by SCIM." } };
+  }
   const updated = await db.user.update({ where: { id }, data: { status: active ? "ACTIVE" : "SUSPENDED" } });
   if (!active) {
-    await db.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+    await Promise.all([
+      db.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+      db.apiKey.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+      db.verificationToken.deleteMany({
+        where: { OR: [{ identifier: user.id, action: "MFA_CHALLENGE", usedAt: null }, { identifier: user.email, usedAt: null }] },
+      }),
+    ]);
   }
   await db.auditEvent.create({
     data: {
       action: active ? "SCIM_USER_REACTIVATE" : "SCIM_USER_DEPROVISION",
+      workspaceId,
       targetType: "USER",
       targetId: id,
       summary: `SCIM ${active ? "reactivated" : "suspended"} ${user.email}`,
@@ -187,8 +241,6 @@ export async function patchScimUser(id: string, body: Record<string, unknown>): 
     }
   }
   if (active === null) {
-    // Unsupported patch (names, emails...) is a no-op success per RFC 7644 §3.5.2
-    // only if nothing matches; here we report it explicitly instead.
     return { status: 400, error: { status: 400, detail: "Only active replacements are supported." } };
   }
   return setActive(id, active);

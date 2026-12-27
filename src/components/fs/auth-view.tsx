@@ -34,7 +34,15 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
   const inviteToken = params.invite;
   const resetToken = params.reset;
   const verifyToken = params.verify;
-  const [mode, setMode] = useState<Mode>(resetToken ? "reset" : params.mode === "login" ? "login" : "register");
+  const [mode, setMode] = useState<Mode>(
+    resetToken || params.mode === "reset"
+      ? "reset"
+      : params.mode === "mfa"
+        ? "mfa"
+        : params.mode === "login"
+          ? "login"
+          : "register",
+  );
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -97,7 +105,18 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
   }, [mode, challenge]);
 
   React.useEffect(() => {
+    if (resetToken || params.mode === "reset") {
+      setMode("reset");
+      return;
+    }
+    if (params.mode === "mfa") setMode("mfa");
+    else if (params.mode === "login") setMode("login");
+    else if (params.mode === "register") setMode("register");
+  }, [resetToken, params.mode]);
+
+  React.useEffect(() => {
     if (params.oauth === "error" || params.oauth === "denied") {
+      setMode("login");
       setNotice({
         tone: "danger",
         text: params.oauth === "denied"
@@ -107,6 +126,7 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
       stripAuthQuery();
     }
     if (params.sso === "error" || params.sso === "denied") {
+      setMode("login");
       setNotice({
         tone: "danger",
         text: params.sso === "denied"
@@ -237,9 +257,11 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
   return (
     <div className="flex min-h-screen flex-col bg-bg">
       <div className="flex h-14 items-center px-4 sm:px-6">
-        <Button variant="ghost" size="sm" onClick={() => navigate("home")}>
-          <Icon name="chevronRight" size={13} className="rotate-180" />
-          Back
+        <Button variant="ghost" size="sm" asChild>
+          <a href="/">
+            <Icon name="chevronRight" size={13} className="rotate-180" />
+            Back
+          </a>
         </Button>
       </div>
 

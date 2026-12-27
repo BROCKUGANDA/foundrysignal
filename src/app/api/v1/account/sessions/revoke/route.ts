@@ -37,6 +37,7 @@ export const POST = handler(async ({ req, requestId }) => {
 
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "ACCOUNT_SESSION_REVOKE",
     targetType: "SESSION",
     targetId: session.id,

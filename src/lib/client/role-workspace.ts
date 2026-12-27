@@ -12,7 +12,10 @@ const PERSONAS = {
 export type WorkspacePersona = keyof typeof PERSONAS;
 
 /** Presentation only. API authorization and entitlement checks remain authoritative. */
-export function getRoleWorkspace(account: Pick<AccountState, "userType" | "platformRole" | "workspaceRole">) {
+export function getRoleWorkspace(
+  account: Pick<AccountState, "userType" | "platformRole" | "workspaceRole">,
+  options: { rooms?: boolean } = {},
+) {
   const persona: WorkspacePersona = Object.prototype.hasOwnProperty.call(PERSONAS, account.userType)
     ? account.userType as WorkspacePersona
     : "OTHER";
@@ -25,6 +28,13 @@ export function getRoleWorkspace(account: Pick<AccountState, "userType" | "platf
     canEditWorkspace,
     canManageWorkspace,
     canModerate,
-    navigation: ["dashboard", ...PERSONAS[persona].priorities, "settings", ...(canModerate ? ["admin"] : [])] as Section[],
+    navigation: [
+      "dashboard",
+      ...PERSONAS[persona].priorities,
+      "issuer",
+      ...(options.rooms ? (["rooms"] as Section[]) : []),
+      "settings",
+      ...(canModerate ? (["admin"] as Section[]) : []),
+    ] as Section[],
   };
 }

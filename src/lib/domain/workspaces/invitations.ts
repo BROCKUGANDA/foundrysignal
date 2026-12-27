@@ -10,6 +10,8 @@ import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { sendWorkspaceInvitationEmail } from "@/lib/domain/email/service";
 import { type WorkspaceRole } from "@/lib/auth/context";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
+import { assertSeatAvailable } from "./seats";
 
 export const INVITE_TTL_MS = 7 * 24 * 3600 * 1000; // 7 days
 export const WORKSPACE_ROLE_VALUES = ["OWNER", "ADMIN", "ANALYST", "VIEWER"] as const;
@@ -91,6 +93,7 @@ export async function createInvitation(input: {
 
   await recordAudit({
     actorId: input.createdById,
+    workspaceId: input.workspaceId,
     action: "MEMBERSHIP_INVITE_CREATE",
     targetType: "WORKSPACE",
     targetId: input.workspaceId,
@@ -139,30 +142,35 @@ export async function acceptInvitation(input: { userId: string; userEmailHash: s
   if (invitation.emailHash !== input.userEmailHash) {
     throw new ApiHttpError("FORBIDDEN", "This invitation was issued to a different email address.", false);
   }
-  const existing = await db.membership.findUnique({
-    where: { workspaceId_userId: { workspaceId: invitation.workspaceId, userId: input.userId } },
-  });
-  if (existing) {
-    throw new ApiHttpError("CONFLICT", "You are already a member of this workspace.", false);
-  }
-
-  const [membership] = await db.$transaction([
-    db.membership.create({
+  const membership = await withWorkspaceLock(invitation.workspaceId, async (tx) => {
+    const current = await tx.membershipInvitation.findUnique({ where: { id: invitation.id } });
+    if (!current || current.revokedAt || current.acceptedAt || current.expiresAt < new Date()) {
+      throw new ApiHttpError("CONFLICT", "This invitation is no longer valid.", false);
+    }
+    const existing = await tx.membership.findUnique({
+      where: { workspaceId_userId: { workspaceId: invitation.workspaceId, userId: input.userId } },
+    });
+    if (existing) {
+      throw new ApiHttpError("CONFLICT", "You are already a member of this workspace.", false);
+    }
+    await assertSeatAvailable(tx, invitation.workspaceId);
+    const created = await tx.membership.create({
       data: { workspaceId: invitation.workspaceId, userId: input.userId, role: invitation.role },
-    }),
-    db.membershipInvitation.update({
+    });
+    await tx.membershipInvitation.update({
       where: { id: invitation.id },
       data: { acceptedAt: new Date() },
-    }),
-    // Make the invited workspace the active one for this session.
-    db.session.update({
+    });
+    await tx.session.update({
       where: { id: input.sessionId },
       data: { activeWsId: invitation.workspaceId },
-    }),
-  ]);
+    });
+    return created;
+  });
 
   await recordAudit({
     actorId: input.userId,
+    workspaceId: invitation.workspaceId,
     action: "MEMBERSHIP_INVITE_ACCEPT",
     targetType: "WORKSPACE",
     targetId: invitation.workspaceId,
@@ -187,6 +195,7 @@ export async function revokeInvitation(input: { invitationId: string; workspaceI
   await db.membershipInvitation.update({ where: { id: invitation.id }, data: { revokedAt: new Date() } });
   await recordAudit({
     actorId: input.actorId,
+    workspaceId: input.workspaceId,
     action: "MEMBERSHIP_INVITE_REVOKE",
     targetType: "WORKSPACE",
     targetId: invitation.workspaceId,

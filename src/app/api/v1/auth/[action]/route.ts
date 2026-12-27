@@ -6,6 +6,7 @@ import { resolveSession, sha256, emailHash, hashPassword } from "@/lib/auth/sess
 import { db } from "@/lib/db";
 import { sendPasswordResetEmail } from "@/lib/domain/email/service";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { withSerializableRetry } from "@/lib/domain/shared/tx";
 import { clientIp } from "@/lib/auth/client-ip";
 import { verifyMfaChallenge } from "@/lib/auth/mfa";
 import { createWalletChallenge, verifyWalletChallenge } from "@/lib/auth/wallet";
@@ -71,13 +72,23 @@ async function verifyEmailToken(body: unknown) {
   if (record.expires < new Date()) {
     throw new ApiHttpError("VALIDATION_FAILED", "This verification link has expired. Register again to receive a fresh one.", false);
   }
-  await db.verificationToken.update({ where: { id: record.id }, data: { usedAt: new Date() } });
-  const user = await db.user.findUnique({ where: { emailHash: emailHash(record.identifier) } });
-  if (user && !user.emailVerifiedAt) {
-    await db.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
-    await recordAudit({ actorId: user.id, action: "AUTH_EMAIL_VERIFY", targetType: "USER", targetId: user.id, summary: "Email verified" });
+  const outcome = await withSerializableRetry(async (tx) => {
+    const claim = await tx.verificationToken.updateMany({
+      where: { id: record.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    if (claim.count === 0) return { alreadyUsed: true, userId: null as string | null };
+    const user = await tx.user.findUnique({ where: { emailHash: emailHash(record.identifier) } });
+    if (user && !user.emailVerifiedAt) {
+      await tx.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
+      return { alreadyUsed: false, userId: user.id };
+    }
+    return { alreadyUsed: false, userId: user?.id ?? null };
+  });
+  if (!outcome.alreadyUsed && outcome.userId) {
+    await recordAudit({ actorId: outcome.userId, action: "AUTH_EMAIL_VERIFY", targetType: "USER", targetId: outcome.userId, summary: "Email verified" });
   }
-  return { verified: true, alreadyUsed: false };
+  return { verified: true, alreadyUsed: outcome.alreadyUsed };
 }
 
 /** Consumes a PASSWORD_RESET token: sets the new password and revokes every
@@ -101,12 +112,21 @@ async function resetPasswordWithToken(body: unknown) {
   if (!user || user.status !== "ACTIVE") {
     throw new ApiHttpError("VALIDATION_FAILED", "This reset link is no longer valid.", false);
   }
-  await db.user.update({ where: { id: user.id }, data: { passwordHash: await hashPassword(parsed.data.password) } });
-  await db.verificationToken.update({ where: { id: record.id }, data: { usedAt: new Date() } });
-  await db.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
-  // A challenge issued before the reset must not survive the credential change.
-  await db.verificationToken.deleteMany({
-    where: { identifier: user.id, action: "MFA_CHALLENGE", usedAt: null },
+  const passwordHash = await hashPassword(parsed.data.password);
+  await withSerializableRetry(async (tx) => {
+    const claim = await tx.verificationToken.updateMany({
+      where: { id: record.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    if (claim.count !== 1) {
+      throw new ApiHttpError("CONFLICT", "This reset link has already been used. Request a new one.", false);
+    }
+    await tx.user.update({ where: { id: user.id }, data: { passwordHash } });
+    await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    // A challenge issued before the reset must not survive the credential change.
+    await tx.verificationToken.deleteMany({
+      where: { identifier: user.id, action: "MFA_CHALLENGE", usedAt: null },
+    });
   });
   await recordAudit({
     actorId: user.id,

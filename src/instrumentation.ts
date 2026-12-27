@@ -21,7 +21,7 @@ export async function register() {
   try {
     const lifecycle = await import("@/lib/domain/billing/lifecycle");
     await lifecycle.ensureBillingSweepScheduled();
-    await lifecycle.ensureBillingWatcherScheduled();
+    await lifecycle.ensureBillingReconcileScheduled();
     const webhooks = await import("@/lib/jobs/webhooks");
     await webhooks.ensureWebhookDeliveryScheduled();
     const retention = await import("@/lib/jobs/retention");

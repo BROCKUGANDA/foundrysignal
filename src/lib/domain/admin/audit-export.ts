@@ -6,6 +6,7 @@
 import { db } from "@/lib/db";
 
 export interface AuditExportFilter {
+  workspaceId?: string;
   since?: Date;
   until?: Date;
   /** Exact action match, e.g. AUTH_LOGIN or VENTURE_CREATE. */
@@ -32,6 +33,7 @@ export async function exportAuditEvents(filter: AuditExportFilter = {}): Promise
   const limit = Math.min(Math.max(filter.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
   const rows = await db.auditEvent.findMany({
     where: {
+      workspaceId: filter.workspaceId,
       action: filter.action ? filter.action : undefined,
       createdAt: {
         gte: filter.since,

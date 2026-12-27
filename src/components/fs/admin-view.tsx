@@ -56,6 +56,7 @@ interface AdminOverview {
       missingEnv: string[];
       configuredPlans: string[];
       unconfiguredPlans: string[];
+      currency?: string;
     };
     tradingExecutionEnv: { configured: boolean; note: string };
     email: { available: boolean; level: string; requiredEnv: string[]; from: string | null };
@@ -797,6 +798,155 @@ function DisputeItem({
   );
 }
 
+interface AdminBillingSummary {
+  status: { provider: string; configured: boolean; checkoutReady: boolean; webhookReady: boolean; missingEnv: string[]; configuredPlans: string[]; unconfiguredPlans: string[]; currency: string };
+  activeSubscriptions: number;
+  pastDue: number;
+  canceledLast30d: number;
+  mrrMicros: number;
+  revenueLast30dMicros: number;
+  paymentsLast30d: number;
+  webhookFailures: number;
+}
+
+function BillingOverviewSection() {
+  const billing = useQuery({
+    queryKey: ["admin-billing"],
+    queryFn: () => api.get<AdminBillingSummary>("/api/v1/admin/billing"),
+    refetchInterval: 30_000,
+  });
+  if (billing.isError) return <ErrorState title="Billing summary unavailable" message={(billing.error as Error).message} onRetry={() => billing.refetch()} />;
+  return (
+    <SectionShell title="Billing overview" glyph="market" id="fs-admin-billing">
+      {billing.isLoading && <LoadingState rows={2} label="Billing summary loading" />}
+      {billing.data && (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap gap-2">
+            <Badge tone={billing.data.status.configured ? "success" : "warning"} dot>
+              Paystack {billing.data.status.configured ? "configured" : "not configured"}
+            </Badge>
+            <Badge tone="info">MRR ${(billing.data.mrrMicros / 1_000_000).toFixed(2)}</Badge>
+            <Badge tone="neutral">active {billing.data.activeSubscriptions}</Badge>
+            <Badge tone={billing.data.pastDue > 0 ? "warning" : "neutral"}>past due {billing.data.pastDue}</Badge>
+            <Badge tone="neutral">revenue 30d ${(billing.data.revenueLast30dMicros / 1_000_000).toFixed(2)}</Badge>
+            <Badge tone={billing.data.webhookFailures > 0 ? "danger" : "neutral"}>webhook failures {billing.data.webhookFailures}</Badge>
+          </div>
+          {!billing.data.status.configured && (
+            <p className="text-2xs leading-relaxed text-ink-muted">
+              Missing: {billing.data.status.missingEnv.join(", ") || "none"} · unconfigured plans: {billing.data.status.unconfiguredPlans.join(", ") || "none"} · run `bun run billing:paystack:setup`.
+            </p>
+          )}
+        </div>
+      )}
+    </SectionShell>
+  );
+}
+
+interface IssuerApplicationRow {
+  id: string;
+  venture: { id: string; name: string; slug: string } | null;
+  applicant: { id: string; email: string; name: string | null } | null;
+  role: string | null;
+  justification: string;
+  proofUrl: string | null;
+  status: string;
+  createdAt: string;
+}
+
+interface IssuerSubmissionRow {
+  id: string;
+  applicationId: string;
+  venture: { id: string; name: string; slug: string } | null;
+  kind: string;
+  fields: Record<string, unknown>;
+  message: string | null;
+  disputeId: string | null;
+  status: string;
+  createdAt: string;
+}
+
+function IssuerReviewSection() {
+  const qc = useQueryClient();
+  const [note, setNote] = useState("");
+  const applications = useQuery({
+    queryKey: ["admin-issuer-applications"],
+    queryFn: () => api.get<IssuerApplicationRow[]>("/api/v1/admin/issuer?kind=APPLICATION&status=PENDING"),
+  });
+  const submissions = useQuery({
+    queryKey: ["admin-issuer-submissions"],
+    queryFn: () => api.get<IssuerSubmissionRow[]>("/api/v1/admin/issuer?kind=SUBMISSION&status=PENDING"),
+  });
+  const decide = useMutation({
+    mutationFn: (input: { target: "application" | "submission"; id: string; status: "APPROVED" | "REJECTED" }) =>
+      api.patch(
+        input.target === "application" ? `/api/v1/admin/issuer/${input.id}` : `/api/v1/admin/issuer/submissions/${input.id}`,
+        { status: input.status, reviewNote: note.trim() || undefined }
+      ),
+    onSuccess: () => {
+      setNote("");
+      void qc.invalidateQueries({ queryKey: ["admin-issuer-applications"] });
+      void qc.invalidateQueries({ queryKey: ["admin-issuer-submissions"] });
+      toast.success("Issuer decision recorded");
+    },
+    onError: (e) => toast.apiError("Decision not recorded", e),
+  });
+  const apps = applications.data ?? [];
+  const subs = submissions.data ?? [];
+  if (applications.isLoading || submissions.isLoading) return <LoadingState rows={2} label="Issuer queue loading" />;
+  if (applications.isError || submissions.isError) return <ErrorState title="Issuer queue unavailable" message="Could not load issuer review items." />;
+  return (
+    <SectionShell title="Issuer review" glyph="attestation" id="fs-issuer-review">
+      <Card>
+        <CardContent className="flex flex-col gap-3">
+          <Field id="fs-issuer-note" label="Decision note (optional, recorded with the decision)">
+            {(props) => <Textarea {...props} value={note} onChange={(e) => setNote(e.target.value)} className="min-h-16" maxLength={2000} />}
+          </Field>
+          <div>
+            <div className="fs-label mb-2">Pending applications ({apps.length})</div>
+            {apps.length === 0 && <p className="text-xs text-ink-muted">No pending applications.</p>}
+            <ul className="flex flex-col gap-2">
+              {apps.map((a) => (
+                <li key={a.id} className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink">{a.venture?.name ?? a.venture?.slug ?? "Unknown venture"}</span>
+                    <span className="fs-data text-ink-faint">{a.applicant?.email ?? "unknown applicant"} · {a.role ?? "issuer"}</span>
+                  </div>
+                  <p className="mt-1 text-ink-muted">{a.justification}</p>
+                  <div className="mt-2 flex gap-2">
+                    <Button size="sm" variant="outline" onClick={() => decide.mutate({ target: "application", id: a.id, status: "APPROVED" })}>Approve</Button>
+                    <Button size="sm" variant="ghost" onClick={() => decide.mutate({ target: "application", id: a.id, status: "REJECTED" })}>Reject</Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <div className="fs-label mb-2">Pending submissions ({subs.length})</div>
+            {subs.length === 0 && <p className="text-xs text-ink-muted">No pending submissions.</p>}
+            <ul className="flex flex-col gap-2">
+              {subs.map((s) => (
+                <li key={s.id} className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink">{s.venture?.name ?? "Unknown venture"}</span>
+                    <Badge tone="neutral">{s.kind}</Badge>
+                    {s.disputeId && <span className="fs-data text-ink-faint">dispute {s.disputeId}</span>}
+                  </div>
+                  {s.message && <p className="mt-1 text-ink-muted">{s.message}</p>}
+                  {Object.keys(s.fields).length > 0 && <pre className="mt-1 overflow-x-auto text-2xs text-ink-faint">{JSON.stringify(s.fields, null, 2)}</pre>}
+                  <div className="mt-2 flex gap-2">
+                    <Button size="sm" variant="outline" onClick={() => decide.mutate({ target: "submission", id: s.id, status: "APPROVED" })}>Approve</Button>
+                    <Button size="sm" variant="ghost" onClick={() => decide.mutate({ target: "submission", id: s.id, status: "REJECTED" })}>Reject</Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </CardContent>
+      </Card>
+    </SectionShell>
+  );
+}
+
 const STATS = [
   { key: "users", label: "Active users", glyph: "founder" },
   { key: "ventures", label: "Ventures", glyph: "venture" },
@@ -855,6 +1005,8 @@ export function AdminView({ platformRole }: { platformRole: string }) {
           <TradingReadinessSection isPlatformAdmin={platformRole === "PLATFORM_ADMIN"} />
 
           <IntegrationsSection integrations={overview.data.integrations} />
+          {platformRole === "PLATFORM_ADMIN" && <BillingOverviewSection />}
+          <IssuerReviewSection />
 
           <PlatformUsersSection platformRole={platformRole} />
 

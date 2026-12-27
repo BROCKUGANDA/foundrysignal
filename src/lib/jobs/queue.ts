@@ -3,6 +3,7 @@
 
 import { db } from "@/lib/db";
 import { randomUUID } from "crypto";
+import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
 import { publishWake, subscribeWake } from "./wake";
 
 export type JobFailureClass = "TRANSIENT" | "PERMANENT";
@@ -15,6 +16,18 @@ export interface EnqueueOptions {
   maxAttempts?: number;
   timeoutMs?: number;
   delayMs?: number;
+  /** Higher runs first; paid priority-collection plans use 10. */
+  priority?: number;
+}
+
+/** Returns the queue priority for collection work triggered by a workspace. */
+export async function collectionPriorityForWorkspace(workspaceId: string): Promise<number> {
+  try {
+    const entitlements = await getEntitlements(workspaceId);
+    return isEntitled(entitlements, "priorityCollection") ? 10 : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export interface JobHandlerContext {
@@ -56,6 +69,7 @@ export async function enqueue(opts: EnqueueOptions): Promise<string> {
       queue: opts.queue ?? "default",
       maxAttempts: opts.maxAttempts ?? 5,
       timeoutMs: opts.timeoutMs ?? 60_000,
+      priority: opts.priority ?? 0,
       runAt: new Date(Date.now() + (opts.delayMs ?? 0)),
     },
   });
@@ -81,7 +95,7 @@ async function claimDueJobs(limit: number) {
       attempts: { lt: 10 },
       OR: [{ leasedUntil: null }, { leasedUntil: { lte: new Date() } }],
     },
-    orderBy: { runAt: "asc" },
+    orderBy: [{ priority: "desc" }, { runAt: "asc" }],
     take: limit,
   });
   const claimed: string[] = [];

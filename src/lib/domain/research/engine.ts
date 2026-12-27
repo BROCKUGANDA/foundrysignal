@@ -56,8 +56,9 @@ export function stripInjectionMarkers(text: string): string {
 }
 
 /**
- * Tenant-aware retrieval: only evidence visible to the requesting workspace.
- * Public venture evidence is global; workspace notes stay workspace-scoped.
+ * Evidence for the visibility-checked venture. Callers must assert venture
+ * visibility before starting a run; evidence sources themselves are global to
+ * the venture.
  */
 export async function retrieveEvidence(ventureId: string, limit = 24): Promise<RetrievedEvidence[]> {
   const sources = await db.evidenceSource.findMany({
@@ -321,16 +322,13 @@ export async function executeResearchRun(runId: string): Promise<void> {
   }
 }
 
-export async function startResearchRun(workspaceId: string, ventureId: string, question: string, userId?: string) {
-  const run = await db.researchRun.create({
-    data: { workspaceId, ventureId, question: question.slice(0, 500), status: "QUEUED", userId },
-  });
+/** Queues an already-created run row. Creation is done under the workspace quota lock. */
+export async function enqueueResearchRun(runId: string): Promise<void> {
   await enqueue({
     kind: "research_run",
-    idempotencyKey: `research_run:${run.id}`,
-    payload: { runId: run.id },
+    idempotencyKey: `research_run:${runId}`,
+    payload: { runId },
     maxAttempts: 2,
     timeoutMs: 180_000,
   });
-  return run;
 }

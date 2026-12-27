@@ -1,20 +1,20 @@
 import { NextResponse } from "next/server";
 import { handler, ok } from "@/lib/contracts/http";
-import { constructWebhookEvent, processWebhookEvent } from "@/lib/domain/billing/stripe";
+import { processPaystackWebhook } from "@/lib/domain/billing/paystack";
 import { clientIp } from "@/lib/auth/client-ip";
 import { rateLimit } from "@/lib/rate-limit";
 
-// Per-IP throttle for the unauthenticated webhook endpoint — Postgres-backed
-// (RateLimitBucket via src/lib/rate-limit.ts), so the limit holds across
-// processes and restarts. Stripe retries arrive from a small, stable set of
-// source addresses, so 50 requests per 10 minutes per IP is generous for
-// legitimate traffic and tight for abuse.
+// Per-IP throttle for the unauthenticated webhook endpoint — Postgres-backed,
+// so the limit holds across processes and restarts. Paystack retries arrive
+// from a small, stable set of source addresses.
 const WEBHOOK_WINDOW_MS = 10 * 60 * 1000;
-const WEBHOOK_MAX_PER_WINDOW = 50;
+const WEBHOOK_MAX_PER_WINDOW = 300;
 
-// Stripe webhook — signature-verified (timing-safe HMAC over the RAW body),
+// Paystack webhook — signature-verified over the RAW body (Paystack-Signature
+// HMAC-SHA512 over "<t>.<raw>", or legacy x-paystack-signature HMAC-SHA512),
 // idempotent by event id (BillingWebhookEvent ledger). This is the only route
-// that mutates subscriptions; checkout success URLs never mutate state.
+// that mutates subscriptions from provider events; redirect callbacks verify
+// separately through /billing/verify.
 export const POST = handler(async ({ req, requestId }) => {
   const throttle = await rateLimit({
     key: `webhook:${clientIp(req)}`,
@@ -28,21 +28,13 @@ export const POST = handler(async ({ req, requestId }) => {
     );
   }
   const raw = await req.text();
-  const signature = req.headers.get("stripe-signature");
-  if (!signature) {
-    return NextResponse.json(
-      { success: false, error: { code: "BAD_REQUEST", message: "Missing stripe-signature header.", retryable: false, requestId } },
-      { status: 400 }
-    );
-  }
+  const outcome = await processPaystackWebhook(raw, {
+    paystackSignature: req.headers.get("paystack-signature"),
+    legacySignature: req.headers.get("x-paystack-signature"),
+  });
 
-  const event = constructWebhookEvent(raw, signature);
-  const outcome = await processWebhookEvent(event);
-
-  // 200 for processed/duplicate/skipped — Stripe replays on non-2xx, and
-  // duplicates must not error (idempotent ack).
   return NextResponse.json(
-    ok({ received: true, eventId: event.id, outcome }, requestId),
+    ok({ received: true, eventId: outcome.eventId, outcome: outcome.outcome }, requestId),
     { status: 200 }
   );
 });

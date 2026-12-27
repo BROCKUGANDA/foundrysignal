@@ -2,6 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { z } from "zod";
 
 /**
@@ -20,6 +21,7 @@ const CreateSchema = z.object({
 
 export const GET = handler(async ({ requestId }) => {
   const ctx = await requireAuth();
+  await requireEntitlement(ctx, "researchRooms", "Research rooms require the Team plan.");
   const isWsAdmin = ctx.workspaceRole === "OWNER" || ctx.workspaceRole === "ADMIN";
   const rooms = await db.researchRoom.findMany({
     where: {
@@ -50,6 +52,7 @@ export const GET = handler(async ({ requestId }) => {
 
 export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
+  await requireEntitlement(ctx, "researchRooms", "Research rooms require the Team plan.");
   if (ctx.workspaceRole === "VIEWER") {
     throw new ApiHttpError("FORBIDDEN", "A VIEWER cannot create research rooms.", false);
   }

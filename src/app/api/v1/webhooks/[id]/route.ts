@@ -11,7 +11,7 @@ import { recordAudit } from "@/lib/domain/shared/audit";
 export const DELETE = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
-  const id = req.nextUrl.pathname.split("/")[5]; // /api/v1/webhooks/{id}
+  const id = req.nextUrl.pathname.split("/")[4]; // /api/v1/webhooks/{id}
   const endpoint = id ? await db.webhookEndpoint.findUnique({ where: { id } }) : null;
   if (!endpoint || endpoint.workspaceId !== ctx.workspaceId) {
     throw new ApiHttpError("NOT_FOUND", "Webhook endpoint not found.", false);
@@ -23,6 +23,7 @@ export const DELETE = handler(async ({ req, requestId }) => {
   }
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "WEBHOOK_ENDPOINT_DELETED",
     targetType: "WebhookEndpoint",
     targetId: endpoint.id,

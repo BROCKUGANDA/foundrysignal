@@ -77,6 +77,33 @@ export async function emitWebhookEvent(
   return queued;
 }
 
+/** Queues a single synthetic delivery for one endpoint (never broadcasts). */
+export async function queueWebhookTest(endpointId: string, workspaceId: string): Promise<string | null> {
+  const endpoint = await db.webhookEndpoint.findUnique({ where: { id: endpointId } });
+  if (!endpoint || endpoint.workspaceId !== workspaceId) return null;
+  const eventId = `evt_test_${randomBytes(12).toString("hex")}`;
+  const body = JSON.stringify({
+    id: eventId,
+    kind: "venture.updated",
+    createdAt: new Date().toISOString(),
+    data: { test: true, message: "Test delivery from FoundrySignal" },
+  });
+  try {
+    const delivery = await db.webhookDelivery.create({
+      data: {
+        endpointId: endpoint.id,
+        eventId: `${eventId}:${endpoint.id}`,
+        eventKind: "venture.updated",
+        payloadJson: body,
+      },
+    });
+    return delivery.id;
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "P2002") return null;
+    throw err;
+  }
+}
+
 /** One delivery attempt. Returns DELIVERED/FAILED and schedules the retry.
  * `fetchImpl` is a test seam defaulting to the SSRF-safe pinned fetch. */
 export async function attemptDelivery(

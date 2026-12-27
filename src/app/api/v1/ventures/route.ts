@@ -4,22 +4,12 @@ import { createVenture, listVentures } from "@/lib/domain/ventures/service";
 import { ZodError } from "zod";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
+import { parseVentureQuery } from "@/lib/contracts/venture-query";
 
 export const GET = handler(async ({ req, requestId }) => {
   // Guest discovery: the venture list is public (spec 5B). Only PUBLIC ventures
   // are listed; private workspace records stay behind authentication.
-  const sp = req.nextUrl.searchParams;
-  const result = await listVentures({
-    q: sp.get("q") ?? undefined,
-    category: sp.get("category") ?? undefined,
-    status: sp.get("status") ?? undefined,
-    ecosystem: sp.get("ecosystem") ?? undefined,
-    hasToken: sp.get("hasToken") === "true",
-    hasRepo: sp.get("hasRepo") === "true",
-    sort: (sp.get("sort") as "RECENT" | "NAME" | "ACTIVITY" | null) ?? undefined,
-    cursor: sp.get("cursor") ? parseInt(sp.get("cursor")!, 10) : undefined,
-    limit: sp.get("limit") ? parseInt(sp.get("limit")!, 10) : undefined,
-  });
+  const result = await listVentures(parseVentureQuery(req.nextUrl.searchParams));
   return { payload: ok(result, requestId, result.nextCursor ? String(result.nextCursor) : undefined) };
 });
 

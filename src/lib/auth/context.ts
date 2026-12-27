@@ -30,7 +30,7 @@ export async function requireAuth(options?: { allowUnacceptedTerms?: boolean }):
   if (!session) throw new ApiHttpError("UNAUTHENTICATED", "Authentication required.", false);
 
   const user = await db.user.findUnique({ where: { id: session.userId } });
-  if (!user || user.status === "DELETED") {
+  if (!user || user.status !== "ACTIVE") {
     throw new ApiHttpError("UNAUTHENTICATED", "Session is no longer valid.", false);
   }
 

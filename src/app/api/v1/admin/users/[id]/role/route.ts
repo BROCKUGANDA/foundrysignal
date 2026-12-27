@@ -4,6 +4,7 @@ import { requireAuth, requirePlatformRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { PLATFORM_ROLES } from "@/lib/contracts/api";
+import { withSerializableRetry } from "@/lib/domain/shared/tx";
 
 const PatchSchema = z.object({
   platformRole: z.enum(PLATFORM_ROLES),
@@ -24,19 +25,20 @@ export const PATCH = handler(async ({ req, requestId }) => {
   }
   const next = parsed.data.platformRole;
 
-  const target = await db.user.findUnique({ where: { id } });
-  if (!target || target.status === "DELETED") {
-    throw new ApiHttpError("NOT_FOUND", "User not found.", false);
-  }
-
-  if (target.platformRole === "PLATFORM_ADMIN" && next !== "PLATFORM_ADMIN") {
-    const admins = await db.user.count({ where: { platformRole: "PLATFORM_ADMIN", status: "ACTIVE" } });
-    if (admins <= 1) {
-      throw new ApiHttpError("CONFLICT", "Refusing to demote the last PLATFORM_ADMIN.", false);
+  const { target, updated } = await withSerializableRetry(async (tx) => {
+    const target = await tx.user.findUnique({ where: { id } });
+    if (!target || target.status === "DELETED") {
+      throw new ApiHttpError("NOT_FOUND", "User not found.", false);
     }
-  }
-
-  const updated = await db.user.update({ where: { id: target.id }, data: { platformRole: next } });
+    if (target.platformRole === "PLATFORM_ADMIN" && next !== "PLATFORM_ADMIN") {
+      const admins = await tx.user.count({ where: { platformRole: "PLATFORM_ADMIN", status: "ACTIVE" } });
+      if (admins <= 1) {
+        throw new ApiHttpError("CONFLICT", "Refusing to demote the last PLATFORM_ADMIN.", false);
+      }
+    }
+    const updated = await tx.user.update({ where: { id: target.id }, data: { platformRole: next } });
+    return { target, updated };
+  });
 
   await recordAudit({
     actorId: ctx.userId,

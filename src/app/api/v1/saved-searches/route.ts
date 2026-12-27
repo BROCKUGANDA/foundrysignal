@@ -2,6 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { assertPlanAllows } from "@/lib/domain/billing/entitlements";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { z } from "zod";
 
 export const GET = handler(async ({ requestId }) => {
@@ -20,16 +21,18 @@ export const GET = handler(async ({ requestId }) => {
 
 export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
-  requireWorkspaceRole(ctx, "VIEWER");
+  requireWorkspaceRole(ctx, "ANALYST");
   const body = await req.json().catch(() => ({}));
   const parsed = z.object({ name: z.string().min(1).max(80), query: z.record(z.string(), z.unknown()) }).parse(body);
-  const count = await db.savedSearch.count({ where: { workspaceId: ctx.workspaceId } });
   const savedSearchLimit = await assertPlanAllows(ctx, "savedSearches");
-  if (savedSearchLimit !== -1 && count >= savedSearchLimit) {
-    throw new ApiHttpError("PAYMENT_REQUIRED", `Saved-search limit reached: your plan includes ${savedSearchLimit} saved search(es). Upgrade your plan to add more.`, false, { limit: savedSearchLimit, used: count });
-  }
-  const s = await db.savedSearch.create({
-    data: { workspaceId: ctx.workspaceId, name: parsed.name, queryJson: JSON.stringify(parsed.query) },
+  const s = await withWorkspaceLock(ctx.workspaceId, async (tx) => {
+    const count = await tx.savedSearch.count({ where: { workspaceId: ctx.workspaceId } });
+    if (savedSearchLimit !== -1 && count >= savedSearchLimit) {
+      throw new ApiHttpError("PAYMENT_REQUIRED", `Saved-search limit reached: your plan includes ${savedSearchLimit} saved search(es). Upgrade your plan to add more.`, false, { limit: savedSearchLimit, used: count });
+    }
+    return tx.savedSearch.create({
+      data: { workspaceId: ctx.workspaceId, name: parsed.name, queryJson: JSON.stringify(parsed.query) },
+    });
   });
   return { payload: ok({ id: s.id }, requestId), status: 201 };
 });

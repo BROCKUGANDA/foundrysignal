@@ -1,7 +1,8 @@
 import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
-import { requireAuth } from "@/lib/auth/context";
+import { requireAuth, type AuthContext } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { requireRoomMember, requireRoomRole } from "@/lib/domain/rooms/access";
+import { assertVentureVisible } from "@/lib/domain/ventures/access";
 import { z } from "zod";
 
 /**
@@ -19,14 +20,13 @@ const BodySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("VENTURE"), ventureId: z.string().min(1) }),
 ]);
 
-async function assertVentureVisible(ventureId: string, workspaceId: string) {
-  const venture = await db.venture.findUnique({ where: { id: ventureId }, select: { id: true, visibility: true } });
+async function assertRoomVentureVisible(ctx: AuthContext, ventureId: string) {
+  const venture = await db.venture.findUnique({
+    where: { id: ventureId },
+    select: { id: true, visibility: true, workspaceId: true },
+  });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
-  // WORKSPACE-visibility ventures from another tenant are invisible.
-  if (venture.visibility !== "PUBLIC") {
-    const owned = await db.researchRun.findFirst({ where: { ventureId, workspaceId }, select: { id: true } });
-    if (!owned) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
-  }
+  await assertVentureVisible(ctx, venture);
   return venture;
 }
 
@@ -38,7 +38,7 @@ export const POST = handler(async ({ req, requestId }) => {
 
   if (parsed.kind === "MESSAGE") {
     requireRoomRole(room, "MEMBER");
-    if (parsed.ventureId) await assertVentureVisible(parsed.ventureId, ctx.workspaceId);
+    if (parsed.ventureId) await assertRoomVentureVisible(ctx, parsed.ventureId);
     const message = await db.researchRoomMessage.create({
       data: { roomId: id, userId: ctx.userId, body: parsed.body, ventureId: parsed.ventureId },
     });
@@ -46,7 +46,7 @@ export const POST = handler(async ({ req, requestId }) => {
   }
 
   requireRoomRole(room, "REVIEWER");
-  await assertVentureVisible(parsed.ventureId, ctx.workspaceId);
+  await assertRoomVentureVisible(ctx, parsed.ventureId);
   const entry = await db.researchRoomVenture.upsert({
     where: { roomId_ventureId: { roomId: id, ventureId: parsed.ventureId } },
     create: { roomId: id, ventureId: parsed.ventureId, addedById: ctx.userId },

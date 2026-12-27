@@ -210,6 +210,10 @@ export async function verifyMfaChallenge(input: {
   if (!token || token.action !== CHALLENGE_ACTION) {
     throw new ApiHttpError("VALIDATION_FAILED", "That second-factor challenge is invalid.", false);
   }
+  const account = await db.user.findUnique({ where: { id: token.identifier }, select: { status: true } });
+  if (!account || account.status !== "ACTIVE") {
+    throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
+  }
   if (token.usedAt || token.expires < new Date()) {
     throw new ApiHttpError("VALIDATION_FAILED", "That second-factor challenge has expired or was already used. Sign in again.", false);
   }

@@ -2,12 +2,13 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requirePlatformRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { breakerSnapshot } from "@/lib/providers/framework";
-import { getBillingStatus } from "@/lib/domain/billing/stripe";
+import { getPaystackStatus } from "@/lib/domain/billing/paystack";
 import { emailDeliveryStatus } from "@/lib/domain/email/service";
 export const GET = handler(async ({ requestId }) => {
   const ctx = await requireAuth();
   await requirePlatformRole(ctx, ["PLATFORM_ADMIN", "MODERATOR"]);
 
+  const billingStatus = await getPaystackStatus();
   const [queue, deadLetter, recentJobs, audits, users, venturesCount, evidenceCount, disputedClaims, researchFailures] = await Promise.all([
     db.jobRecord.groupBy({ by: ["status"], _count: { _all: true } }),
     db.jobRecord.findMany({ where: { status: "DEAD" }, orderBy: { finishedAt: "desc" }, take: 20 }),
@@ -40,7 +41,7 @@ export const GET = handler(async ({ requestId }) => {
               ? "Authenticated GitHub collection active (5,000 req/h)."
               : "Unauthenticated quota (60 req/h per egress IP) — collection reports RATE_LIMITED honestly until GITHUB_TOKEN is set.",
           },
-          billing: getBillingStatus(),
+          billing: billingStatus,
           tradingExecutionEnv: {
             configured: process.env.TRADING_ENABLED === "true",
             note: process.env.TRADING_ENABLED === "true"

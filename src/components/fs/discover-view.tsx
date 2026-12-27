@@ -50,8 +50,12 @@ interface ListResponse {
 interface SavedSearch {
   id: string;
   name: string;
-  query: Record<string, string>;
+  query: Record<string, string | boolean>;
   createdAt: string;
+}
+
+function savedFlag(value: string | boolean | undefined): boolean {
+  return value === true || value === "true";
 }
 
 export function DiscoverView({ account }: { account: AccountState }) {
@@ -95,7 +99,7 @@ export function DiscoverView({ account }: { account: AccountState }) {
     mutationFn: () =>
       api.post<{ id: string }>("/api/v1/saved-searches", {
         name: q || `${category} · ${sort}`.trim(),
-        query: { q, category, sort },
+        query: { q, category, sort, hasRepo: hasRepo ? "true" : "false", hasToken: hasToken ? "true" : "false" },
       }),
     onSuccess: () => {
       toast.success("Search saved");
@@ -111,9 +115,11 @@ export function DiscoverView({ account }: { account: AccountState }) {
   });
 
   const applySaved = (s: SavedSearch) => {
-    setQ(s.query.q ?? "");
-    setCategory(s.query.category ?? "ALL");
-    setSort(s.query.sort ?? "RECENT");
+    setQ(typeof s.query.q === "string" ? s.query.q : "");
+    setCategory(typeof s.query.category === "string" ? s.query.category : "ALL");
+    setSort(typeof s.query.sort === "string" ? s.query.sort : "RECENT");
+    setHasRepo(savedFlag(s.query.hasRepo));
+    setHasToken(savedFlag(s.query.hasToken));
   };
 
   const items = ventures.data?.items ?? [];
@@ -216,6 +222,13 @@ export function DiscoverView({ account }: { account: AccountState }) {
       </form>
 
       {/* Saved searches */}
+      {saved.isError ? (
+        <ErrorState
+          title="Saved searches unavailable"
+          message={saved.error instanceof Error ? saved.error.message : "Saved searches could not be loaded."}
+          onRetry={() => saved.refetch()}
+        />
+      ) : null}
       {saved.data && saved.data.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="fs-label">Saved</span>
@@ -369,6 +382,7 @@ function IntakeForm({ onDone }: { onDone: () => void }) {
     mint: "",
   });
   const [category, setCategory] = React.useState("OTHER");
+  const [visibility, setVisibility] = React.useState("PUBLIC");
 
   const caps = useQuery({
     queryKey: ["capabilities"],
@@ -380,7 +394,7 @@ function IntakeForm({ onDone }: { onDone: () => void }) {
     mutationFn: () =>
       api.post<{ ventureId: string; slug: string; jobs: string[]; existing?: boolean }>(
         "/api/v1/ventures",
-        { ...form, category },
+        { ...form, category, visibility },
       ),
     onSuccess: (res) => {
       toast.success(
@@ -427,6 +441,24 @@ function IntakeForm({ onDone }: { onDone: () => void }) {
             value={category}
             onValueChange={setCategory}
             options={INTAKE_CATEGORY_OPTIONS}
+          />
+        )}
+      </Field>
+
+      <Field
+        id="intake-visibility"
+        label="Visibility"
+        hint="Public ventures appear in Discover for everyone. Workspace-only ventures require a plan with full dossier access."
+      >
+        {(fieldProps) => (
+          <Select
+            {...fieldProps}
+            value={visibility}
+            onValueChange={setVisibility}
+            options={[
+              { value: "PUBLIC", label: "Public — listed in Discover" },
+              { value: "WORKSPACE", label: "Workspace only — private to this workspace" },
+            ]}
           />
         )}
       </Field>

@@ -4,7 +4,7 @@ import { ApiHttpError, handler, ok } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { canonicalizeChainAddress, getChainConfig } from "@/lib/chains/registry";
-import { enqueue } from "@/lib/jobs/queue";
+import { collectionPriorityForWorkspace, enqueue } from "@/lib/jobs/queue";
 import { rateLimit } from "@/lib/rate-limit";
 
 const AddChainAssetSchema = z.object({
@@ -209,8 +209,10 @@ export const POST = handler(async ({ req, requestId }) => {
   });
   if (!freshObservation) {
     try {
+      const collectionPriority = await collectionPriorityForWorkspace(ctx.workspaceId);
       collectionJobId = await enqueue({
         kind: "collect_chain_asset",
+        priority: collectionPriority,
         idempotencyKey: `collect-chain-asset:${result.chainAsset.id}:${Math.floor(Date.now() / 60_000)}`,
         payload: { chainAssetId: result.chainAsset.id },
         maxAttempts: 3,

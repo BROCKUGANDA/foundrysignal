@@ -62,6 +62,7 @@ export function WatchlistsView() {
   const [newName, setNewName] = useState("");
   const [alertVenture, setAlertVenture] = useState("");
   const [alertKind, setAlertKind] = useState("RELEASE_PUBLISHED");
+  const [marketThreshold, setMarketThreshold] = useState("20");
 
   const watchlists = useQuery({ queryKey: ["watchlists"], queryFn: () => api.get<Watchlist[]>("/api/v1/watchlists") });
   const alerts = useQuery({ queryKey: ["alerts"], queryFn: () => api.get<AlertRow[]>("/api/v1/alerts") });
@@ -85,7 +86,12 @@ export function WatchlistsView() {
   });
 
   const createAlert = useMutation({
-    mutationFn: () => api.post("/api/v1/alerts", { ventureId: alertVenture, kind: alertKind }),
+    mutationFn: () =>
+      api.post("/api/v1/alerts", {
+        ventureId: alertVenture,
+        kind: alertKind,
+        ...(alertKind === "MARKET_MOVE" ? { threshold: { priceChangePct: Number(marketThreshold) } } : {}),
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["alerts"] });
       toast.success("Alert rule created");
@@ -216,12 +222,31 @@ export function WatchlistsView() {
               placeholder="Venture…"
             />
           </div>
-          <div className="w-52">
+           <div className="w-52">
             <label htmlFor="alert-kind" className="fs-sr-only">
               Alert kind
             </label>
             <Select id="alert-kind" size="sm" value={alertKind} onValueChange={setAlertKind} options={ALERT_KIND_OPTIONS} />
           </div>
+          {alertKind === "MARKET_MOVE" && (
+            <div className="w-32">
+              <label htmlFor="alert-threshold" className="fs-sr-only">
+                24h move threshold percent
+              </label>
+              <Input
+                id="alert-threshold"
+                size="sm"
+                type="number"
+                min={0.1}
+                max={10000}
+                step={0.1}
+                value={marketThreshold}
+                onChange={(e) => setMarketThreshold(e.target.value)}
+                placeholder="% threshold"
+                aria-label="24h move threshold percent"
+              />
+            </div>
+          )}
           <Button
             size="sm"
             onClick={() => createAlert.mutate()}

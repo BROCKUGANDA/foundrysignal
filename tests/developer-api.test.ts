@@ -4,11 +4,13 @@ import { describe, test, expect, afterAll } from "bun:test";
 import { db } from "@/lib/db";
 import { generateApiKey, hashApiKey, hasScope, resolveApiKey, enforceApiQuota } from "@/lib/api/auth";
 import { emitWebhookEvent, attemptDelivery, signWebhook, verifyWebhookSignature } from "@/lib/domain/webhooks/service";
+import { ensurePlans } from "@/lib/domain/billing/plans";
 
 const createdKeyIds: string[] = [];
 const createdUserIds: string[] = [];
+const createdPlanCodes: string[] = [];
 
-async function makeKey(opts: { scopes?: string; monthlyQuota?: number } = {}) {
+async function makeKey(opts: { scopes?: string; apiLimit?: number } = {}) {
   const user = await db.user.create({
     data: {
       email: `devapi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@test.local`,
@@ -19,6 +21,20 @@ async function makeKey(opts: { scopes?: string; monthlyQuota?: number } = {}) {
   });
   const workspace = await db.workspace.create({ data: { name: "Dev API WS", slug: `devapi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` } });
   await db.membership.create({ data: { workspaceId: workspace.id, userId: user.id, role: "OWNER" } });
+  const planCode = `TEST_API_${Date.now().toString(36).toUpperCase()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  createdPlanCodes.push(planCode);
+  const plan = await db.plan.create({
+    data: {
+      code: planCode,
+      name: "Test API plan",
+      monthlyPriceMicros: 0,
+      entitlementsJson: JSON.stringify({ apiAccess: true, apiMonthlyCalls: opts.apiLimit ?? 2 }),
+      sort: 999,
+    },
+  });
+  await db.subscription.create({
+    data: { workspaceId: workspace.id, planId: plan.id, status: "ACTIVE", provider: "paystack", providerRef: `sub-${workspace.id}` },
+  });
   const key = generateApiKey();
   const row = await db.apiKey.create({
     data: {
@@ -28,7 +44,6 @@ async function makeKey(opts: { scopes?: string; monthlyQuota?: number } = {}) {
       prefix: key.prefix,
       keyHash: key.hash,
       scopes: opts.scopes ?? "read:ventures",
-      monthlyQuota: opts.monthlyQuota ?? 2,
     },
   });
   createdKeyIds.push(row.id);
@@ -42,6 +57,7 @@ afterAll(async () => {
   await db.membership.deleteMany({ where: { userId: { in: createdUserIds } } });
   await db.workspace.deleteMany({ where: { memberships: { none: {} }, name: "Dev API WS" } });
   await db.user.deleteMany({ where: { id: { in: createdUserIds } } });
+  await db.plan.deleteMany({ where: { code: { in: createdPlanCodes } } });
 });
 
 describe("API key primitives", () => {
@@ -79,7 +95,8 @@ describe("API key resolution + quota (real DB)", () => {
   });
 
   test("quota blocks once the monthly count is reached", async () => {
-    const { plaintext } = await makeKey({ monthlyQuota: 2 });
+    await ensurePlans();
+    const { plaintext } = await makeKey({ apiLimit: 2 });
     const ctx = await resolveApiKey(plaintext);
     await enforceApiQuota(ctx); // 0 used
     await db.apiUsage.createMany({

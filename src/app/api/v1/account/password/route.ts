@@ -42,6 +42,7 @@ export const POST = handler(async ({ req, requestId }) => {
 
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "ACCOUNT_PASSWORD_CHANGE",
     targetType: "USER",
     targetId: ctx.userId,

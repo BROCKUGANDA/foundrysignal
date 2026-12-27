@@ -2,6 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { requireRoomMember, requireRoomRole } from "@/lib/domain/rooms/access";
+import { withSerializableRetry } from "@/lib/domain/shared/tx";
 import { z } from "zod";
 
 /**
@@ -54,12 +55,14 @@ export const DELETE = handler(async ({ req, requestId }) => {
   if (!target) throw new ApiHttpError("VALIDATION_FAILED", "userId is required.", false);
   // Owners can remove anyone; anyone can leave; nobody can remove the last owner.
   if (target !== ctx.userId) requireRoomRole(room, "OWNER");
-  const member = await db.researchRoomMember.findUnique({ where: { roomId_userId: { roomId: id, userId: target } } });
-  if (!member) throw new ApiHttpError("NOT_FOUND", "Not a member of this room.", false);
-  if (member.role === "OWNER") {
-    const owners = await db.researchRoomMember.count({ where: { roomId: id, role: "OWNER" } });
-    if (owners <= 1) throw new ApiHttpError("CONFLICT", "The last room owner cannot be removed.", false);
-  }
-  await db.researchRoomMember.delete({ where: { roomId_userId: { roomId: id, userId: target } } });
+  await withSerializableRetry(async (tx) => {
+    const member = await tx.researchRoomMember.findUnique({ where: { roomId_userId: { roomId: id, userId: target } } });
+    if (!member) throw new ApiHttpError("NOT_FOUND", "Not a member of this room.", false);
+    if (member.role === "OWNER") {
+      const owners = await tx.researchRoomMember.count({ where: { roomId: id, role: "OWNER" } });
+      if (owners <= 1) throw new ApiHttpError("CONFLICT", "The last room owner cannot be removed.", false);
+    }
+    await tx.researchRoomMember.delete({ where: { roomId_userId: { roomId: id, userId: target } } });
+  });
   return { payload: ok({ removed: target }, requestId) };
 });

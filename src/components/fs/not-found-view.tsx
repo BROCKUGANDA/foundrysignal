@@ -32,9 +32,11 @@ export function NotFoundView({ path }: { path?: string | null }) {
       </p>
 
       <div className="mt-8 flex flex-wrap items-center justify-center gap-2">
-        <Button onClick={() => navigate("home")}>
-          <Icon name="chevronRight" size={13} className="rotate-180" />
-          Back to home
+        <Button asChild>
+          <a href="/">
+            <Icon name="chevronRight" size={13} className="rotate-180" />
+            Back to home
+          </a>
         </Button>
         <Button variant="outline" onClick={() => navigate("discover")}>
           Explore ventures

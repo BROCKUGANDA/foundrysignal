@@ -38,7 +38,6 @@ export const GET = handler(async ({ requestId }) => {
         name: k.name,
         prefix: k.prefix,
         scopes: k.scopes.split(/[\s,]+/).filter(Boolean),
-        monthlyQuota: k.monthlyQuota,
         usedLast30d: used.get(k.id) ?? 0,
         lastUsedAt: k.lastUsedAt?.toISOString() ?? null,
         revokedAt: k.revokedAt?.toISOString() ?? null,
@@ -71,11 +70,11 @@ export const POST = handler(async ({ req, requestId }) => {
       prefix: key.prefix,
       keyHash: key.hash,
       scopes: parsed.scopes.join(" "),
-      monthlyQuota: apiCalls,
     },
   });
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "API_KEY_CREATED",
     targetType: "ApiKey",
     targetId: row.id,
@@ -83,7 +82,7 @@ export const POST = handler(async ({ req, requestId }) => {
   });
   return {
     // plaintext is the only time the full key ever leaves the server
-    payload: ok({ id: row.id, name: row.name, prefix: row.prefix, plaintext: key.plaintext, scopes: parsed.scopes, monthlyQuota: apiCalls }, requestId),
+    payload: ok({ id: row.id, name: row.name, prefix: row.prefix, plaintext: key.plaintext, scopes: parsed.scopes }, requestId),
     status: 201,
   };
 });

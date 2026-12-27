@@ -2,9 +2,10 @@
 //
 // Plans carry entitlements as JSON data on Plan.entitlementsJson; this module
 // is the only place that parses it. Rules:
-//   1. An ACTIVE subscription whose currentPeriodEnd is unset or in the future
-//      wins. Everything else — no subscription, expired, past_due, canceled,
-//      or a reference to an inactive plan — falls back to the Explorer plan.
+//   1. A valid ACTIVE/TRIALING subscription (currentPeriodEnd unset or in the
+//      future) wins. Expired, past_due, canceled, or inactive-plan rows fall
+//      back to the Explorer plan. An expired newer row never masks an older
+//      valid row.
 //   2. Corrupt entitlementsJson never throws: it parses to {} and every limit
 //      resolves to its most restrictive value (0 = not included).
 //   3. Numeric limits: -1 = unlimited, 0 = capability not included, n > 0 = cap.
@@ -15,7 +16,7 @@
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import type { AuthContext } from "@/lib/auth/context";
-import { ensurePlans } from "./plans";
+import { ensurePlans, type SupportTier } from "./plans";
 
 export type Entitlements = Record<string, unknown>;
 
@@ -33,7 +34,7 @@ function parseEntitlements(json: string | null | undefined): Entitlements {
   }
 }
 
-/** Coerces an entitlement value to a numeric limit. Absent/corrupt → 0. */
+/** Coerces an entitlement value to a numeric limit. Absent/corrupt -> 0. */
 export function planLimit(entitlements: Entitlements, key: string): number {
   const value = entitlements[key];
   if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
@@ -60,13 +61,24 @@ function entitlementGranted(value: unknown): boolean {
   return false;
 }
 
+/** True when the workspace plan grants a boolean/numeric entitlement. */
+export function isEntitled(entitlements: Entitlements, key: string): boolean {
+  return entitlementGranted(entitlements[key]);
+}
+
+/** Dossier visibility capability: only an explicit FULL grants private dossiers. */
+export function dossierAccessLevel(entitlements: Entitlements): "PUBLIC" | "FULL" {
+  return entitlements.dossierAccess === "FULL" ? "FULL" : "PUBLIC";
+}
+
 interface ResolvedPlan {
   code: string;
   name: string;
   monthlyPriceMicros: number;
+  supportTier: SupportTier;
   entitlements: Entitlements;
   /** The subscription that granted this plan, or null for the Explorer fallback. */
-  subscription: { status: string; currentPeriodEnd: Date | null } | null;
+  subscription: { status: string; currentPeriodEnd: Date | null; provider: string; cancelAtPeriodEnd: boolean } | null;
 }
 
 async function findExplorerPlan() {
@@ -88,22 +100,44 @@ async function findExplorerPlan() {
 }
 
 async function resolvePlan(workspaceId: string): Promise<ResolvedPlan> {
-  const subscription = await db.subscription.findFirst({
-    where: { workspaceId, status: { in: ["ACTIVE", "TRIALING"] } },
+  const now = new Date();
+  const subscriptions = await db.subscription.findMany({
+    where: {
+      workspaceId,
+      status: { in: ["ACTIVE", "TRIALING"] },
+      OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { gte: now } }],
+    },
     orderBy: { createdAt: "desc" },
   });
-  const periodValid =
-    subscription && (!subscription.currentPeriodEnd || subscription.currentPeriodEnd.getTime() >= Date.now());
 
-  if (subscription && periodValid) {
-    const plan = await db.plan.findUnique({ where: { id: subscription.planId } });
-    if (plan && plan.active) {
+  // Choose the valid row with the latest period end; a null end is indefinite.
+  const ordered = [...subscriptions].sort((a, b) => {
+    const aEnd = a.currentPeriodEnd ? a.currentPeriodEnd.getTime() : Number.MAX_SAFE_INTEGER;
+    const bEnd = b.currentPeriodEnd ? b.currentPeriodEnd.getTime() : Number.MAX_SAFE_INTEGER;
+    if (bEnd !== aEnd) return bEnd - aEnd;
+    return b.createdAt.getTime() - a.createdAt.getTime();
+  });
+
+  if (ordered.length > 0) {
+    const plans = await db.plan.findMany({
+      where: { id: { in: [...new Set(ordered.map((s) => s.planId))] }, active: true },
+    });
+    const byId = new Map(plans.map((p) => [p.id, p]));
+    for (const subscription of ordered) {
+      const plan = byId.get(subscription.planId);
+      if (!plan) continue;
       return {
         code: plan.code,
         name: plan.name,
         monthlyPriceMicros: plan.monthlyPriceMicros,
+        supportTier: plan.supportTier === "DEDICATED" ? "DEDICATED" : "STANDARD",
         entitlements: parseEntitlements(plan.entitlementsJson),
-        subscription: { status: subscription.status, currentPeriodEnd: subscription.currentPeriodEnd },
+        subscription: {
+          status: subscription.status,
+          currentPeriodEnd: subscription.currentPeriodEnd,
+          provider: subscription.provider,
+          cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+        },
       };
     }
   }
@@ -113,6 +147,7 @@ async function resolvePlan(workspaceId: string): Promise<ResolvedPlan> {
     code: explorer?.code ?? "EXPLORER",
     name: explorer?.name ?? "Explorer",
     monthlyPriceMicros: explorer?.monthlyPriceMicros ?? 0,
+    supportTier: explorer?.supportTier === "DEDICATED" ? "DEDICATED" : "STANDARD",
     entitlements: parseEntitlements(explorer?.entitlementsJson),
     subscription: null,
   };
@@ -128,9 +163,15 @@ export interface CurrentPlan {
   name: string;
   monthlyPriceMicros: number;
   enterprise: boolean;
+  supportTier: SupportTier;
   entitlements: Entitlements;
   /** null when the workspace rides the free Explorer fallback. */
-  subscription: { status: string; currentPeriodEnd: string | null } | null;
+  subscription: {
+    status: string;
+    currentPeriodEnd: string | null;
+    provider: string;
+    cancelAtPeriodEnd: boolean;
+  } | null;
 }
 
 /** The caller workspace's effective plan (Explorer fallback applied). */
@@ -141,11 +182,14 @@ export async function currentPlan(workspaceId: string): Promise<CurrentPlan> {
     name: resolved.name,
     monthlyPriceMicros: resolved.monthlyPriceMicros,
     enterprise: resolved.monthlyPriceMicros < 0,
+    supportTier: resolved.supportTier,
     entitlements: resolved.entitlements,
     subscription: resolved.subscription
       ? {
           status: resolved.subscription.status,
           currentPeriodEnd: resolved.subscription.currentPeriodEnd?.toISOString() ?? null,
+          provider: resolved.subscription.provider,
+          cancelAtPeriodEnd: resolved.subscription.cancelAtPeriodEnd,
         }
       : null,
   };
@@ -155,12 +199,12 @@ export async function currentPlan(workspaceId: string): Promise<CurrentPlan> {
  * Boolean/feature gate. Throws 402 PAYMENT_REQUIRED when the workspace's plan
  * does not include `key`.
  */
-export async function requireEntitlement(ctx: AuthContext, key: string): Promise<void> {
+export async function requireEntitlement(ctx: AuthContext, key: string, message?: string): Promise<void> {
   const entitlements = await getEntitlements(ctx.workspaceId);
-  if (!entitlementGranted(entitlements[key])) {
+  if (!isEntitled(entitlements, key)) {
     throw new ApiHttpError(
       "PAYMENT_REQUIRED",
-      `Your plan does not include ${key}. Upgrade your plan to unlock it.`,
+      message ?? `Your plan does not include ${key}. Upgrade your plan to unlock it.`,
       false,
       { feature: key },
     );

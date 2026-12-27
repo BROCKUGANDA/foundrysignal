@@ -5,7 +5,7 @@ import { resolveSession } from "@/lib/auth/session";
 import { clientIp } from "@/lib/auth/client-ip";
 import { rateLimit } from "@/lib/rate-limit";
 import { ZodError } from "zod";
-import { resolveApiKey, enforceApiQuota, recordApiUsage, type ApiKeyContext } from "@/lib/api/auth";
+import { resolveApiKey, reserveApiUsage, completeApiUsage, type ApiKeyContext } from "@/lib/api/auth";
 
 export interface HandlerCtx {
   requestId: string;
@@ -105,19 +105,22 @@ export function apiHandler(
   return async (req: NextRequest): Promise<NextResponse> => {
     const requestId = resolveRequestId(req);
     let api: ApiKeyContext | null = null;
+    let usageId: string | null = null;
     try {
       const contentLength = Number(req.headers.get("content-length") ?? "0");
       if (Number.isFinite(contentLength) && contentLength > MAX_CONTENT_LENGTH) {
         throw new ApiHttpError("PAYLOAD_TOO_LARGE", "Request body exceeds the 256 KB limit.", false);
       }
       api = await resolveApiKey(req.headers.get("x-api-key"));
-      await enforceApiQuota(api);
+      const reservation = await reserveApiUsage(api, req.nextUrl.pathname);
+      usageId = reservation.usageId;
       verifyMutationOrigin(req);
       const result = await fn({ requestId, req, api });
       const response = result instanceof NextResponse
         ? withHeaders(result, requestId)
         : withHeaders(NextResponse.json(result.payload, { status: result.status ?? 200 }), requestId);
-      await recordApiUsage(api, req.nextUrl.pathname, response.status);
+      await completeApiUsage(reservation.usageId, response.status);
+      usageId = null;
       return response;
     } catch (err) {
       const mapped =
@@ -132,11 +135,10 @@ export function apiHandler(
       const { payload, status } = mapped
         ? fail(mapped.code, mapped.message, requestId, { retryable: mapped.retryable, details: mapped.details })
         : fail("INTERNAL", "An unexpected error occurred.", requestId);
-      // Meter rejected requests too (quota/scope errors count as usage), but a
-      // bad key never reached a context and writes nothing.
-      if (api) {
-        await recordApiUsage(api, req.nextUrl.pathname, status).catch(() => undefined);
-      }
+      // Scope/handler rejections already have a reserved usage row; update its
+      // final status. A quota rejection happens before reservation, so it
+      // writes nothing.
+      if (usageId) await completeApiUsage(usageId, status);
       return withHeaders(NextResponse.json(payload, { status }), requestId);
     }
   };

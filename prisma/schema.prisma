@@ -27,7 +27,7 @@ model User {
   // sign-ups until an explicit consent step exists for those flows.
   termsAcceptedAt        DateTime?
   termsVersion           String?
-  status       String    @default("ACTIVE") // ACTIVE | DELETED
+  status       String    @default("ACTIVE") // ACTIVE | SUSPENDED | DELETED
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
@@ -239,6 +239,7 @@ model Workspace {
   notes          WorkspaceNote[]
   invitations    MembershipInvitation[]
   rooms          ResearchRoom[]
+  ventures       Venture[]
 }
 
 model Membership {
@@ -289,6 +290,7 @@ model AuditEvent {
   id         String   @id @default(cuid())
   actorId    String?
   action     String // AUTH_LOGIN | AUTH_REGISTER | VENTURE_CREATE | EVIDENCE_CORRECT | ADMIN_ACTION | ...
+  workspaceId String?
   targetType String?
   targetId   String?
   summary    String
@@ -298,6 +300,7 @@ model AuditEvent {
 
   @@index([targetType, targetId])
   @@index([createdAt])
+  @@index([workspaceId, createdAt])
 }
 
 // Shared, restart-safe fixed-window rate-limit buckets. Written atomically by
@@ -331,8 +334,10 @@ model Venture {
   visibility  String    @default("PUBLIC") // PUBLIC | WORKSPACE
   source      String    @default("USER_SUBMITTED") // USER_SUBMITTED | ADMIN_ENTRY | ISSUER_RESPONSE
   createdById String?
+  workspaceId String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
   identities      VentureIdentity[]
   founderLinks    VentureFounderLink[]
@@ -1055,6 +1060,8 @@ model Plan {
   monthlyPriceMicros Int // price as integer micros; configurable data, never hardcoded into entitlement logic
   currency    String @default("USD")
   entitlementsJson String // JSON: limits per capability
+  paystackPlanCode String? @unique // Paystack PLN_… mapped by scripts/paystack-setup.ts
+  supportTier String @default("STANDARD") // STANDARD | DEDICATED
   active      Boolean @default(true)
   sort        Int @default(0)
 }
@@ -1064,8 +1071,10 @@ model Subscription {
   workspaceId String
   planId      String
   status      String   @default("TRIALING") // TRIALING | ACTIVE | PAST_DUE | CANCELED
-  provider    String   @default("none")   // none | stripe (billing provider of record)
-  providerRef String?                     // provider subscription/session id (idempotency)
+  provider    String   @default("none")   // none | usdc | stripe | paystack
+  providerRef String?                     // provider subscription code or checkout:<reference> fallback
+  providerCustomerRef String?             // Paystack customer code (CUS_…)
+  providerCustomerId  String?             // Paystack numeric customer id as a string
   currentPeriodEnd DateTime?
   cancelAtPeriodEnd Boolean @default(false)
   createdAt   DateTime @default(now())
@@ -1079,7 +1088,7 @@ model Subscription {
 // recorded; replays are acknowledged without double-applying entitlements.
 model BillingWebhookEvent {
   id          String   @id @default(cuid())
-  eventId     String   @unique // provider event id (evt_...)
+  eventId     String   @unique // provider event id (evt_..., or paystack:<event>:<sha256>)
   type        String
   payloadJson String
   status      String   @default("PROCESSED") // PROCESSED | SKIPPED | FAILED
@@ -1087,26 +1096,51 @@ model BillingWebhookEvent {
   createdAt   DateTime @default(now())
 }
 
-// USDC checkout intent — the onchain payment a workspace is trying to settle.
-// The memo binds an onchain transfer to this row; confirmation reads the chain.
-model CryptoPaymentIntent {
-  id             String    @id @default(cuid())
-  workspaceId    String
-  userId         String
-  planCode       String
-  amountBaseUnits Int       // USDC base units (6 dp); equals USD micros for a 1:1 stablecoin
-  mint           String
-  destination    String
-  memo           String    @unique
-  status         String    @default("PENDING") // PENDING | CONFIRMED | EXPIRED
-  provider       String    @default("usdc")
-  providerRef    String?   // confirming transaction signature
-  expiresAt      DateTime
-  confirmedAt    DateTime?
-  createdAt      DateTime  @default(now())
+// Hosted Paystack checkout session. Created before the redirect; settlement is
+// only ever driven by a server-side Paystack verification or webhook.
+model BillingCheckout {
+  id               String   @id @default(cuid())
+  reference        String   @unique // FS-<uuid>; sent to Paystack
+  workspaceId      String
+  userId           String
+  planCode         String
+  amountSubunit    Int      // USD cents (Paystack subunit)
+  currency         String   @default("USD")
+  status           String   @default("PENDING") // PENDING | SUCCEEDED | FAILED | ABANDONED
+  provider         String   @default("paystack")
+  providerRef      String?  // Paystack transaction id once verified
+  authorizationUrl String?
+  failureReason    String?
+  paidAt           DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  @@index([workspaceId, status])
-  @@index([destination, status])
+  @@index([workspaceId, createdAt])
+  @@index([status, createdAt])
+}
+
+// One settled billing payment. The ledger is workspace-scoped and doubles as
+// the payment-history/receipt record; no card data is ever stored.
+model BillingPayment {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  checkoutId     String?  @unique
+  provider       String   @default("paystack")
+  providerRef    String   @unique // Paystack transaction id, or legacy usdc:<memo>
+  reference      String
+  planCode       String
+  amountSubunit  Int
+  currency       String   @default("USD")
+  status         String   @default("SUCCEEDED") // SUCCEEDED | REFUNDED | DISPUTED | FAILED
+  channel        String?
+  receiptNumber  String?
+  paidAt         DateTime?
+  refundedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([workspaceId, paidAt])
+  @@index([status])
 }
 
 model ApiKey {
@@ -1120,9 +1154,6 @@ model ApiKey {
   prefix      String
   keyHash     String   @unique
   scopes      String   @default("read:ventures")
-  // Monthly request cap snapshotted from the workspace plan when the key is
-  // created or rotated (-1 = unlimited). Checked against ApiUsage count.
-  monthlyQuota Int     @default(1000)
   lastUsedAt  DateTime?
   revokedAt   DateTime?
   createdAt   DateTime @default(now())
@@ -1195,6 +1226,7 @@ model JobRecord {
   status         String   @default("QUEUED") // QUEUED | RUNNING | COMPLETED | FAILED | DEAD
   attempts       Int      @default(0)
   maxAttempts    Int      @default(5)
+  priority       Int      @default(0)
   runAt          DateTime @default(now())
   leasedUntil    DateTime?
   timeoutMs      Int      @default(60000)
@@ -1205,7 +1237,7 @@ model JobRecord {
   createdAt      DateTime @default(now())
   logsJson       String?
 
-  @@index([status, runAt])
+  @@index([status, priority, runAt])
   @@index([kind, status])
 }
 

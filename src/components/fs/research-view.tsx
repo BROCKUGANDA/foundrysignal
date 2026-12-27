@@ -6,6 +6,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  Badge,
   Button,
   Card,
   CardContent,
@@ -32,6 +33,7 @@ import { api, type Capabilities, type ReportData, type VentureSummary, type List
 import { useApp } from "@/lib/client/store";
 import { isDemoActive } from "@/lib/demo/store";
 import { downloadDemoReport } from "@/lib/demo/export";
+import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
 
 interface RunState {
   id: string;
@@ -49,8 +51,16 @@ interface RunSummary {
   status: string;
   failureReason: string | null;
   createdAt: string;
-  venture: { name: string; slug: string };
+  venture: { id: string; name: string; slug: string };
   report: { id: string; title: string; validationStatus: string } | null;
+}
+
+interface ReportDiff {
+  base: { id: string; title: string; createdAt: string };
+  compare: { id: string; title: string; createdAt: string };
+  sections: Array<{ heading: string; status: "ADDED" | "REMOVED" | "CHANGED" | "UNCHANGED"; before: string | null; after: string | null }>;
+  citations: { added: string[]; removed: string[]; kept: string[] };
+  summary: { added: number; removed: number; changed: number; unchanged: number };
 }
 
 const SUGGESTIONS: SuggestedQuestion[] = [
@@ -87,9 +97,14 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
   const navigate = useApp((s) => s.navigate);
   const qc = useQueryClient();
   const [question, setQuestion] = useState("");
+  const [against, setAgainst] = useState("");
+  const entitlements = useEntitlements();
 
   const ventures = useQuery({ queryKey: ["ventures", "all"], queryFn: () => api.get<ListResponse>("/api/v1/ventures?limit=60") });
-  const selectedVenture = ventureId ?? ventures.data?.items[0]?.id;
+  // URL may carry an id or a slug; the POST body always needs the canonical id.
+  const selectedVenture = ventureId
+    ? ventures.data?.items.find((v) => v.id === ventureId || v.slug === ventureId)?.id
+    : ventures.data?.items[0]?.id;
 
   // Honest capability state: without a configured LLM provider a run fails,
   // so warn before the user waits for one instead of after.
@@ -129,7 +144,10 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
     }
     try {
       const res = await fetch(`/api/v1/reports/${reportId}/export`, { credentials: "same-origin" });
-      if (!res.ok) throw new Error("Export failed");
+      if (!res.ok) {
+        const envelope = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        throw new Error(envelope?.error?.message ?? `Export failed (${res.status})`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -146,6 +164,16 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
   const ventureOptions = (ventures.data?.items ?? []).map((v: VentureSummary) => ({ value: v.id, label: v.name }));
   const selectedVentureName = ventures.data?.items.find((v) => v.id === selectedVenture)?.name;
   const noVentures = Boolean(ventures.data && ventures.data.items.length === 0);
+  const canCompare = hasEntitlement(entitlements.data?.entitlements, "comparativeResearch");
+  const compareOptions = (runs.data ?? [])
+    .filter((r) => r.id !== runId && r.report)
+    .map((r) => ({ value: r.report!.id, label: `${r.report!.title} · ${timeAgo(r.createdAt)}` }));
+  const compareId = compareOptions.some((o) => o.value === against) ? against : "";
+  const diff = useQuery({
+    queryKey: ["report-diff", run.data?.report?.id, compareId],
+    queryFn: () => api.get<ReportDiff>(`/api/v1/reports/${run.data!.report!.id}/diff?against=${compareId}`),
+    enabled: canCompare && !!run.data?.report && !!compareId,
+  });
   const runStatus: ResearchRunStatus | null = run.data
     ? {
         status: run.data.status,
@@ -233,7 +261,7 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
                   <button
                     type="button"
                     aria-current={current ? "true" : undefined}
-                    onClick={() => navigate("research", { venture: r.venture.slug, run: r.id })}
+                    onClick={() => navigate("research", { venture: r.venture.id, run: r.id })}
                     className={cn(
                       "fs-press w-full rounded-lg border bg-surface px-3 py-2.5 text-left transition-colors duration-fast ease-out",
                       "hover:border-[var(--fs-border-strong)] hover:bg-surface-2",
@@ -294,15 +322,77 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
           )}
 
           {runId && run.data?.report && (
-            <Card>
-              <CardContent>
-                <ResearchReport
-                  report={toReportData(run.data.report)}
-                  onExport={exportReport}
-                  exporting={false}
-                />
-              </CardContent>
-            </Card>
+            <div className="flex flex-col gap-4">
+              <Card>
+                <CardContent>
+                  <ResearchReport
+                    report={toReportData(run.data.report)}
+                    onExport={exportReport}
+                    exporting={false}
+                  />
+                </CardContent>
+              </Card>
+              {canCompare && compareOptions.length > 0 && (
+                <Card>
+                  <CardContent className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="min-w-[220px] flex-1">
+                        <Field id="rq-compare" label="Compare with an earlier report">
+                          {(props) => (
+                            <Select
+                              {...props}
+                              value={compareId}
+                              onValueChange={setAgainst}
+                              options={compareOptions}
+                              placeholder="Select an earlier report"
+                            />
+                          )}
+                        </Field>
+                      </div>
+                    </div>
+                    {compareId && diff.isLoading && <LoadingState rows={2} label="Report diff loading" />}
+                    {compareId && diff.isError && (
+                      <ErrorState
+                        title="Comparison unavailable"
+                        message={diff.error instanceof Error ? diff.error.message : "The report diff failed."}
+                        onRetry={() => diff.refetch()}
+                      />
+                    )}
+                    {compareId && diff.data && (
+                      <div className="flex flex-col gap-3">
+                        <p className="fs-data text-2xs text-ink-muted">
+                          {diff.data.summary.added} added · {diff.data.summary.removed} removed · {diff.data.summary.changed} changed ·{" "}
+                          {diff.data.summary.unchanged} unchanged · citations +{diff.data.citations.added.length} / -
+                          {diff.data.citations.removed.length}
+                        </p>
+                        <ul className="flex flex-col gap-2">
+                          {diff.data.sections
+                            .filter((section) => section.status !== "UNCHANGED")
+                            .map((section) => (
+                              <li key={section.heading} className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3">
+                                <div className="flex items-center gap-2">
+                                  <Badge
+                                    tone={section.status === "ADDED" ? "success" : section.status === "REMOVED" ? "danger" : "warning"}
+                                    size="sm"
+                                  >
+                                    {section.status}
+                                  </Badge>
+                                  <span className="text-xs font-medium text-ink">{section.heading}</span>
+                                </div>
+                                {section.after && (
+                                  <p className="mt-1.5 whitespace-pre-wrap text-2xs leading-relaxed text-ink-secondary">
+                                    {section.after}
+                                  </p>
+                                )}
+                              </li>
+                            ))}
+                        </ul>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+            </div>
           )}
         </div>
       </div>

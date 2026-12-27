@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import type { AuthContext } from "@/lib/auth/context";
+import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 
 // Research-room access control. Rooms are workspace-scoped containers whose
 // contents are visible only to their own members: a member of the workspace
@@ -23,8 +24,9 @@ export interface RoomContext extends AuthContext {
  * workspace or the caller has no access.
  */
 export async function requireRoomMember(ctx: AuthContext, roomId: string): Promise<RoomContext> {
+  await requireEntitlement(ctx, "researchRooms", "Research rooms require the Team plan.");
   const room = await db.researchRoom.findUnique({ where: { id: roomId } });
-  if (!room || room.workspaceId !== ctx.workspaceId) {
+  if (!room || room.workspaceId !== ctx.workspaceId || room.archivedAt) {
     throw new ApiHttpError("NOT_FOUND", "Research room not found.", false);
   }
   const member = await db.researchRoomMember.findUnique({ where: { roomId_userId: { roomId, userId: ctx.userId } } });

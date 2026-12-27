@@ -19,7 +19,9 @@ import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { acceptInvitation } from "@/lib/domain/workspaces/invitations";
-import { slugifyWorkspace } from "@/lib/domain/shared/slug";
+import { assertSeatAvailable } from "@/lib/domain/workspaces/seats";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
+import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
 import { createSession, emailHash, hashPassword, sha256 } from "./session";
 import { pkceChallenge } from "./oauth";
 import { issueMfaChallenge } from "./mfa";
@@ -296,13 +298,35 @@ export async function completeSso(input: {
     throw new ApiHttpError("FORBIDDEN", "This email domain is not allowed to sign in through SSO.", false);
   }
 
+  const configuredWorkspaceId = process.env.SSO_DEFAULT_WORKSPACE_ID?.trim();
+  if (configuredWorkspaceId) {
+    const workspace = await db.workspace.findUnique({ where: { id: configuredWorkspaceId }, select: { id: true } });
+    if (!workspace) {
+      throw new ApiHttpError("CONFIGURATION_REQUIRED", "SSO_DEFAULT_WORKSPACE_ID does not exist.", false);
+    }
+    const entitlements = await getEntitlements(workspace.id);
+    if (!isEntitled(entitlements, "ssoScim")) {
+      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for this workspace's plan.", false);
+    }
+  }
+
   const eHash = emailHash(email);
   let user = await db.user.findUnique({ where: { emailHash: eHash } });
   let isNew = false;
   if (user && user.status !== "ACTIVE") {
     throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
   }
+  if (user && !user.emailVerifiedAt) {
+    throw new ApiHttpError(
+      "CONFLICT",
+      "This email has an unverified account. Verify it with the original password before linking a provider.",
+      false,
+    );
+  }
   if (!user) {
+    if (!configuredWorkspaceId) {
+      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for any workspace on this account.", false);
+    }
     user = await db.user.create({
       data: {
         email,
@@ -331,8 +355,9 @@ export async function completeSso(input: {
     return { userId: user.id, workspaceId: null, isNew, mfaRequired: true, challenge };
   }
 
-  // Workspace: JIT provisioning into a configured SSO workspace, else the
-  // user's existing membership, else a new personal workspace.
+  // SSO is an Enterprise feature. Provision into the configured SSO workspace
+  // (with a seat check), or an existing membership whose workspace grants
+  // ssoScim. Never create a personal workspace for an SSO-only sign-in.
   let workspaceId: string | null = null;
   const ssoWorkspaceId = process.env.SSO_DEFAULT_WORKSPACE_ID?.trim();
   if (ssoWorkspaceId) {
@@ -340,22 +365,32 @@ export async function completeSso(input: {
     if (!workspace) {
       throw new ApiHttpError("CONFIGURATION_REQUIRED", "SSO_DEFAULT_WORKSPACE_ID does not exist.", false);
     }
+    const entitlements = await getEntitlements(workspace.id);
+    if (!isEntitled(entitlements, "ssoScim")) {
+      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for this workspace's plan.", false);
+    }
     const configuredRole = (process.env.SSO_DEFAULT_ROLE ?? "ANALYST").toUpperCase();
     const role = (WORKSPACE_ROLES as readonly string[]).includes(configuredRole) ? configuredRole : "ANALYST";
-    const membership = await db.membership.findUnique({ where: { workspaceId_userId: { workspaceId: workspace.id, userId: user.id } } });
-    if (!membership) {
-      await db.membership.create({ data: { workspaceId: workspace.id, userId: user.id, role } });
-    }
-    workspaceId = workspace.id;
-  } else if (isNew) {
-    const ws = await db.workspace.create({
-      data: { name: "Personal workspace", slug: slugifyWorkspace(`ws-${user.id.slice(-8)}`), kind: "PERSONAL" },
+    await withWorkspaceLock(workspace.id, async (tx) => {
+      const membership = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: workspace.id, userId: user.id } } });
+      if (!membership) {
+        await assertSeatAvailable(tx, workspace.id);
+        await tx.membership.create({ data: { workspaceId: workspace.id, userId: user.id, role } });
+      }
     });
-    await db.membership.create({ data: { workspaceId: ws.id, userId: user.id, role: "OWNER" } });
-    workspaceId = ws.id;
+    workspaceId = workspace.id;
   } else {
-    const membership = await db.membership.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "asc" } });
-    workspaceId = membership?.workspaceId ?? null;
+    const memberships = await db.membership.findMany({ where: { userId: user.id }, orderBy: { createdAt: "asc" } });
+    for (const membership of memberships) {
+      const entitlements = await getEntitlements(membership.workspaceId);
+      if (isEntitled(entitlements, "ssoScim")) {
+        workspaceId = membership.workspaceId;
+        break;
+      }
+    }
+    if (!workspaceId) {
+      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for any workspace on this account.", false);
+    }
   }
 
   const session = await createSession(user.id, workspaceId ?? undefined);

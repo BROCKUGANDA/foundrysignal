@@ -1,29 +1,26 @@
 import { handler, ok } from "@/lib/contracts/http";
 import { listActivePlans } from "@/lib/domain/billing/plans";
+import { getPaystackStatus } from "@/lib/domain/billing/paystack";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Public plan catalog — prices come from the database (configuration data),
- * never hardcoded. Billing execution is a separate capability: when no
- * provider is configured the catalog is still real, purchases stay closed.
+ * Public plan catalog — prices and entitlements come from the database
+ * (configuration data), never hardcoded. Checkout availability is reported
+ * honestly from Paystack configuration.
  */
 export const GET = handler(async ({ requestId }) => {
-  const plans = await listActivePlans();
-  const provider = process.env.BILLING_PROVIDER?.trim();
-  const { getCheckoutConfig } = await import("@/lib/domain/billing/crypto");
-  const checkout = getCheckoutConfig();
-  const purchasingAvailable = !!provider && checkout.configured;
+  const [plans, status] = await Promise.all([listActivePlans(), getPaystackStatus()]);
+  const purchasingAvailable = status.checkoutReady && status.webhookReady;
   return {
     payload: ok(
       {
         plans,
         purchasingAvailable,
-        checkoutProvider: provider ?? null,
-        missingEnv: purchasingAvailable ? [] : [...(provider ? [] : ["BILLING_PROVIDER"]), ...checkout.missingEnv],
+        checkoutProvider: "paystack",
         note: purchasingAvailable
-          ? "Self-serve USDC checkout is configured."
-          : "Plans are published for transparency; checkout opens once a billing provider is configured. Contact us for Team and Enterprise in the meantime.",
+          ? "Paystack hosted checkout is configured; paid subscriptions renew monthly and are managed through Paystack."
+          : "Plans are published for transparency; Paystack checkout is not fully configured on this deployment yet. Contact us for Team and Enterprise in the meantime.",
       },
       requestId
     ),

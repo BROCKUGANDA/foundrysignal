@@ -36,6 +36,9 @@ import { AttestationsCard } from "@/components/fs/attestations";
 import { DeveloperSettings } from "@/components/fs/developer-settings";
 import { USER_TYPES, USER_TYPE_LABELS } from "@/lib/contracts/api";
 import { useApp } from "@/lib/client/store";
+import { planFeatureBullets } from "@/lib/domain/billing/plan-copy";
+import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
+import { isDemoActive } from "@/lib/demo/store";
 
 interface CapEntry {
   available: boolean;
@@ -66,6 +69,16 @@ interface CheckoutPlan {
   name: string;
   monthlyPriceMicros: number;
   currency: string;
+  enterprise: boolean;
+  supportTier: "STANDARD" | "DEDICATED";
+  entitlements: Record<string, unknown>;
+}
+
+interface UsageMetric {
+  key: string;
+  used: number;
+  limit: number;
+  remaining: number | null;
 }
 
 interface BillingStatus {
@@ -73,10 +86,11 @@ interface BillingStatus {
     provider: string;
     configured: boolean;
     checkoutReady: boolean;
-    mint: string;
-    destination?: string | null;
-    missingEnv?: string[];
+    webhookReady: boolean;
+    currency: string;
     note: string;
+    missingEnv?: string[];
+    unconfiguredPlans?: string[];
     subscription: {
       status: string;
       provider: string;
@@ -84,30 +98,75 @@ interface BillingStatus {
       currentPeriodEnd: string | null;
       plan: { code: string; name: string } | null;
     } | null;
+    plan: {
+      code: string;
+      name: string;
+      monthlyPriceMicros: number;
+      enterprise: boolean;
+      supportTier: "STANDARD" | "DEDICATED";
+      entitlements: Record<string, unknown>;
+    };
+    entitlements: Record<string, unknown>;
+    usage: Record<string, UsageMetric>;
   };
   plans: CheckoutPlan[];
 }
 
-interface PaymentIntent {
-  memo: string;
-  destination: string;
-  mint: string;
-  amountBaseUnits: number;
-  amountDisplay: string;
-  planCode: string;
-  expiresAt: string;
-  status: string;
-}
-
 interface VerificationResult {
   status: string;
-  memo: string;
+  reference: string;
   planCode: string | null;
-  signature: string | null;
-  confirmedAt: string | null;
-  expiresAt: string;
+  paidAt: string | null;
   note: string;
 }
+
+interface BillingPaymentRow {
+  id: string;
+  reference: string;
+  planCode: string;
+  amountSubunit: number;
+  amountDisplay: string;
+  currency: string;
+  status: string;
+  provider: string;
+  channel: string | null;
+  receiptNumber: string | null;
+  paidAt: string | null;
+  refundedAt: string | null;
+  createdAt: string;
+}
+
+interface TeamMember {
+  membershipId: string;
+  userId: string;
+  name: string | null;
+  email: string;
+  role: string;
+  createdAt: string;
+}
+
+interface TeamInvitation {
+  id: string;
+  email: string;
+  role: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+interface TeamPayload {
+  seats: { planCode: string; limit: number; members: number; pendingInvitations: number; used: number; available: number | null };
+  members: TeamMember[];
+  invitations: TeamInvitation[];
+}
+
+const USAGE_LABELS: Record<string, string> = {
+  ventureRegistrations: "Venture registrations",
+  researchRunsPerMonth: "AI research runs (30d)",
+  watchlists: "Watchlists",
+  savedSearches: "Saved searches",
+  seats: "Seats",
+  apiMonthlyCalls: "API calls (30d)",
+};
 
 const PROVIDER_TONE: Record<string, BadgeTone> = {
   HEALTHY: "success",
@@ -139,62 +198,99 @@ function CapRow({ capKey, entry }: { capKey: string; entry: CapEntry }) {
   );
 }
 
+function priceDisplay(micros: number): string {
+  return `$${(micros / 1_000_000).toFixed(2)}`;
+}
+
+function usageText(metric: UsageMetric): string {
+  if (metric.limit === -1) return `${metric.used} / Unlimited`;
+  return `${metric.used} / ${metric.limit}`;
+}
+
 /**
- * Billing — USDC checkout on Solana. Real chain settlement: a payment intent
- * carries the destination wallet, exact amount and memo; entitlement is granted
- * only after a matching transfer is read from the chain. Without a payout
- * wallet configured, the exact missing env var is shown instead of a fake buy
- * button. Anyone authenticated can read the workspace's billing state; purchase
- * controls render only for workspace ADMIN+ — the server enforces the same.
+ * Billing — Paystack hosted checkout. Entitlements are granted only after
+ * server-side Paystack verification or a signature-verified webhook.
  */
-function BillingSection({ canPurchase, requestedPlan }: { canPurchase: boolean; requestedPlan: string | null }) {
+function BillingSection({
+  canPurchase,
+  requestedPlan,
+}: {
+  canPurchase: boolean;
+  requestedPlan: string | null;
+}) {
+  const qc = useQueryClient();
+  const searchParams = useSearchParams();
+  const routeParams = useApp((s) => s.params);
+  const returnReference =
+    routeParams.billing === "return"
+      ? routeParams.reference ?? null
+      : searchParams?.get("billing") === "return"
+        ? searchParams.get("reference")
+        : null;
   const billing = useQuery({ queryKey: ["billing", "status"], queryFn: () => api.get<BillingStatus>("/api/v1/billing/status") });
-  const [intent, setIntent] = useState<PaymentIntent | null>(null);
-  const [verification, setVerification] = useState<VerificationResult | null>(null);
+  const payments = useQuery({
+    queryKey: ["billing", "payments"],
+    queryFn: () => api.get<{ payments: BillingPaymentRow[] }>("/api/v1/billing/payments"),
+    enabled: canPurchase && billing.data?.workspace.configured === true,
+  });
+  const [verification, setVerification] = React.useState<VerificationResult | null>(null);
+  const autoCheckout = React.useRef<string | null>(null);
+  const autoVerify = React.useRef<string | null>(null);
 
   const startCheckout = useMutation({
-    mutationFn: (planCode: string) => api.post<PaymentIntent & { provider: string }>("/api/v1/billing/checkout", { planCode }),
+    mutationFn: (planCode: string) =>
+      api.post<{ authorizationUrl: string; reference: string }>("/api/v1/billing/checkout", { planCode }),
     onSuccess: (data) => {
-      setIntent(data);
-      setVerification(null);
+      window.location.assign(data.authorizationUrl);
     },
     onError: (e) => toast.apiError("Checkout not started", e),
   });
 
   const verify = useMutation({
-    mutationFn: (memo: string) => api.post<VerificationResult>("/api/v1/billing/verify", { memo }),
-    onSuccess: (data) => setVerification(data),
+    mutationFn: (reference: string) => api.post<VerificationResult>("/api/v1/billing/verify", { reference }),
+    onSuccess: (data) => {
+      setVerification(data);
+      void qc.invalidateQueries({ queryKey: ["billing"] });
+      void qc.invalidateQueries({ queryKey: ["entitlements"] });
+      void qc.invalidateQueries({ queryKey: ["account"] });
+      if (data.status === "SUCCEEDED") toast.success("Payment confirmed — subscription active");
+      else if (data.status === "FAILED" || data.status === "ABANDONED") toast.error(data.note);
+    },
     onError: (e) => toast.apiError("Verification failed", e),
   });
 
-  // Poll the chain while an intent is still pending. Stops on confirm/expire.
-  React.useEffect(() => {
-    if (!intent || intent.status !== "PENDING") return;
-    if (verification?.status === "CONFIRMED" || verification?.status === "EXPIRED") return;
-    const id = window.setInterval(() => verify.mutate(intent.memo), 6000);
-    return () => window.clearInterval(id);
-  }, [intent, verification?.status, verify]);
+  const manage = useMutation({
+    mutationFn: () => api.post<{ url: string }>("/api/v1/billing/manage", {}),
+    onSuccess: (data) => window.location.assign(data.url),
+    onError: (e) => toast.apiError("Billing management not opened", e),
+  });
+
   // Deep link from /pricing (?checkout=<planCode>): workspace ADMINs go straight
-  // into the same checkout flow the button uses. Runs once per requested plan.
-  const autoStarted = React.useRef<string | null>(null);
+  // into the Paystack checkout flow. Paid plans only; Explorer is free.
   React.useEffect(() => {
-    if (!requestedPlan || !canPurchase || !billing.data || intent) return;
-    if (autoStarted.current === requestedPlan) return;
+    if (!requestedPlan || !canPurchase || !billing.data || !billing.data.workspace.configured) return;
+    if (autoCheckout.current === requestedPlan) return;
     const plan = billing.data.plans.find((p) => p.code === requestedPlan);
-    if (!plan || !billing.data.workspace.configured) return;
-    autoStarted.current = requestedPlan;
+    if (!plan || plan.monthlyPriceMicros <= 0) return;
+    autoCheckout.current = requestedPlan;
     startCheckout.mutate(plan.code);
-  }, [requestedPlan, canPurchase, billing.data, intent, startCheckout]);
+  }, [requestedPlan, canPurchase, billing.data, startCheckout]);
 
+  // Paystack redirects back with ?billing=return&reference=...
+  React.useEffect(() => {
+    if (!returnReference || !canPurchase || !billing.data) return;
+    if (autoVerify.current === returnReference) return;
+    autoVerify.current = returnReference;
+    verify.mutate(returnReference);
+  }, [returnReference, canPurchase, billing.data, verify]);
 
-  const copy = (label: string, value: string) => {
-    void navigator.clipboard?.writeText(value).then(
-      () => toast.success(`${label} copied`),
-      () => toast.error("Copy failed — select and copy manually."),
-    );
-  };
-
-  const priceDisplay = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
+  // Poll verification while Paystack still reports the payment as pending.
+  React.useEffect(() => {
+    if (!returnReference || !canPurchase) return;
+    if (verification && verification.status !== "PENDING") return;
+    const id = window.setInterval(() => verify.mutate(returnReference), 3000);
+    return () => window.clearInterval(id);
+  }, [returnReference, canPurchase, verification, verify]);
 
   return (
     <SectionShell title="Billing" glyph="market" id="fs-billing">
@@ -217,10 +313,13 @@ function BillingSection({ canPurchase, requestedPlan }: { canPurchase: boolean; 
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={billing.data.workspace.configured ? "success" : "warning"} dot>
               <Icon name={billing.data.workspace.configured ? "check" : "close"} size={10} />
-              {billing.data.workspace.provider.toUpperCase()} {billing.data.workspace.configured ? "configured" : "not configured"}
+              PAYSTACK {billing.data.workspace.configured ? "configured" : "not configured"}
+            </Badge>
+            <Badge tone="info" dot>
+              Effective plan: {billing.data.workspace.plan.name}
             </Badge>
             {billing.data.workspace.subscription && (
-              <Badge tone="info" dot>
+              <Badge tone={billing.data.workspace.subscription.status === "ACTIVE" ? "success" : "warning"} dot>
                 {billing.data.workspace.subscription.plan?.name ?? "plan"} · {billing.data.workspace.subscription.status}
                 {billing.data.workspace.subscription.cancelAtPeriodEnd ? " · cancels at period end" : ""}
               </Badge>
@@ -240,6 +339,11 @@ function BillingSection({ canPurchase, requestedPlan }: { canPurchase: boolean; 
                   ))}
                 </ul>
               )}
+              {billing.data.workspace.unconfiguredPlans && billing.data.workspace.unconfiguredPlans.length > 0 && (
+                <p className="fs-data mt-2 text-2xs text-ink-faint">
+                  Unconfigured plans: {billing.data.workspace.unconfiguredPlans.join(", ")} · run `bun run billing:paystack:setup`
+                </p>
+              )}
             </div>
           )}
 
@@ -249,34 +353,109 @@ function BillingSection({ canPurchase, requestedPlan }: { canPurchase: boolean; 
             </p>
           )}
 
-          {billing.data.workspace.configured && !intent && (
+          {verification && (
+            <div
+              className={cn(
+                "rounded-md border px-3 py-2 text-2xs leading-relaxed",
+                verification.status === "SUCCEEDED"
+                  ? "border-[var(--fs-success-border)] bg-[var(--fs-success-bg)] text-[var(--fs-success-fg)]"
+                  : verification.status === "PENDING"
+                    ? "border-[var(--fs-border)] bg-surface-2 text-ink-muted"
+                    : "border-[var(--fs-danger-border)] bg-[var(--fs-danger-bg)] text-[var(--fs-danger-fg)]"
+              )}
+            >
+              <div className="font-medium">{verification.status} · {verification.reference}</div>
+              <div className="mt-0.5">{verification.note}</div>
+            </div>
+          )}
+
+          <Card>
+            <CardContent className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="fs-label">Current plan</div>
+                  <div className="mt-0.5 text-sm font-medium text-ink">
+                    {billing.data.workspace.plan.name}
+                    {billing.data.workspace.plan.monthlyPriceMicros > 0
+                      ? ` · ${priceDisplay(billing.data.workspace.plan.monthlyPriceMicros)} ${billing.data.workspace.currency}/mo`
+                      : billing.data.workspace.plan.enterprise ? " · Custom" : " · Free"}
+                  </div>
+                  {billing.data.workspace.subscription?.currentPeriodEnd && (
+                    <div className="fs-data mt-1 text-2xs text-ink-faint">
+                      Current period ends {new Date(billing.data.workspace.subscription.currentPeriodEnd).toLocaleDateString()}
+                      {billing.data.workspace.subscription.cancelAtPeriodEnd ? " · cancels at period end" : ""}
+                    </div>
+                  )}
+                </div>
+                {canPurchase && billing.data.workspace.subscription?.provider === "paystack" && (
+                  <Button size="sm" variant="outline" loading={manage.isPending} loadingLabel="Opening" onClick={() => manage.mutate()}>
+                    Manage subscription
+                  </Button>
+                )}
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                {Object.values(billing.data.workspace.usage).map((metric) => (
+                  <div key={metric.key} className="rounded-md border border-[var(--fs-border)] bg-surface-2 px-3 py-2">
+                    <div className="flex items-center justify-between gap-2 text-2xs">
+                      <span className="text-ink-muted">{USAGE_LABELS[metric.key] ?? metric.key}</span>
+                      <span className="fs-data text-ink">{usageText(metric)}</span>
+                    </div>
+                    {metric.limit > 0 && (
+                      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--fs-border)]" aria-hidden="true">
+                        <div
+                          className="h-full rounded-full bg-[var(--fs-accent)]"
+                          style={{ width: `${Math.min(100, Math.round((metric.used / metric.limit) * 100))}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          {billing.data.workspace.configured && (
             <div className="flex flex-col gap-2">
               {billing.data.plans.map((plan) => (
                 <div
                   key={plan.code}
                   className={cn(
-                    "flex items-center justify-between gap-3 rounded-md border bg-surface-2 px-3 py-2.5",
+                    "flex flex-col gap-2 rounded-md border bg-surface-2 px-3 py-2.5",
                     requestedPlan === plan.code ? "border-[var(--fs-accent)] ring-1 ring-[var(--fs-accent)]" : "border-[var(--fs-border)]",
                   )}
                 >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-ink">{plan.name}</div>
-                    <div className="fs-data text-2xs text-ink-faint">
-                      {priceDisplay(plan.monthlyPriceMicros)} {plan.currency} / month
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-ink">{plan.name}</div>
+                      <div className="fs-data text-2xs text-ink-faint">
+                        {priceDisplay(plan.monthlyPriceMicros)} {plan.currency} / month
+                        {billing.data.workspace.plan.code === plan.code ? " · current" : ""}
+                      </div>
                     </div>
+                    {canPurchase ? (
+                      <Button
+                        size="sm"
+                        variant={billing.data.workspace.plan.code === plan.code ? "outline" : "primary"}
+                        disabled={billing.data.workspace.plan.code === plan.code}
+                        onClick={() => startCheckout.mutate(plan.code)}
+                        loading={startCheckout.isPending && startCheckout.variables === plan.code}
+                        loadingLabel="Opening Paystack"
+                      >
+                        {billing.data.workspace.plan.code === plan.code ? "Current plan" : "Choose plan"}
+                      </Button>
+                    ) : (
+                      <span className="fs-data text-2xs text-ink-faint">admin only</span>
+                    )}
                   </div>
-                  {canPurchase ? (
-                    <Button
-                      size="sm"
-                      onClick={() => startCheckout.mutate(plan.code)}
-                      loading={startCheckout.isPending && startCheckout.variables === plan.code}
-                      loadingLabel="Preparing"
-                    >
-                      Pay with USDC
-                    </Button>
-                  ) : (
-                    <span className="fs-data text-2xs text-ink-faint">admin only</span>
-                  )}
+                  <ul className="grid gap-1 text-2xs text-ink-muted sm:grid-cols-2">
+                    {planFeatureBullets(plan).map((feature) => (
+                      <li key={feature} className="flex items-start gap-1.5">
+                        <span aria-hidden="true" className="mt-1.5 size-1 shrink-0 rounded-full bg-[var(--fs-accent)]" />
+                        {feature}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ))}
               {!canPurchase && (
@@ -287,89 +466,218 @@ function BillingSection({ canPurchase, requestedPlan }: { canPurchase: boolean; 
             </div>
           )}
 
-          {billing.data.workspace.configured && intent && (
-            <div className="rounded-lg border border-[var(--fs-border-strong)] bg-surface-2 p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="fs-label">Send exactly</div>
-                  <div className="fs-data mt-0.5 text-lg font-semibold text-ink">
-                    {intent.amountDisplay} USDC
-                  </div>
-                  <div className="fs-data mt-0.5 text-2xs text-ink-faint">Solana · {intent.planCode.toLowerCase()}</div>
-                </div>
-                <Button variant="ghost" size="sm" onClick={() => { setIntent(null); setVerification(null); }}>
-                  Start over
-                </Button>
-              </div>
-
-              <dl className="mt-4 flex flex-col gap-3">
-                <div>
-                  <dt className="fs-data text-2xs text-ink-faint">Destination wallet</dt>
-                  <dd className="mt-1 flex items-center gap-2">
-                    <code className="fs-data min-w-0 flex-1 truncate rounded border border-[var(--fs-border)] bg-bg px-2 py-1.5 text-2xs text-ink">
-                      {intent.destination}
-                    </code>
-                    <Button variant="outline" size="sm" onClick={() => copy("Destination", intent.destination)}>
-                      Copy
-                    </Button>
-                  </dd>
-                </div>
-                <div>
-                  <dt className="fs-data text-2xs text-ink-faint">Memo (required — binds this payment)</dt>
-                  <dd className="mt-1 flex items-center gap-2">
-                    <code className="fs-data min-w-0 flex-1 truncate rounded border border-[var(--fs-border)] bg-bg px-2 py-1.5 text-2xs text-ink">
-                      {intent.memo}
-                    </code>
-                    <Button variant="outline" size="sm" onClick={() => copy("Memo", intent.memo)}>
-                      Copy
-                    </Button>
-                  </dd>
-                </div>
-              </dl>
-
-              {verification?.status === "CONFIRMED" ? (
-                <div className="mt-4 rounded-md border border-[var(--fs-success-border)] bg-[var(--fs-success-bg)] px-3 py-2">
-                  <p className="text-2xs font-medium text-[var(--fs-success-fg)]">
-                    Payment confirmed onchain — subscription active.
-                  </p>
-                  {verification.signature ? (
-                    <p className="fs-data mt-1 break-all text-2xs text-ink-faint">{verification.signature}</p>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() => verify.mutate(intent.memo)}
-                    loading={verify.isPending}
-                    loadingLabel="Checking chain"
-                  >
-                    Verify payment
-                  </Button>
-                  {verification ? (
-                    <span className="text-2xs text-ink-muted">
-                      {verification.status === "EXPIRED" ? "Payment window elapsed." : verification.note}
-                    </span>
-                  ) : (
-                    <span className="text-2xs text-ink-muted">
-                      Send the transfer with the memo, then verify. It re-checks every few seconds.
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <p className="fs-data mt-3 text-2xs text-ink-faint">
-                Usdc mint {intent.mint.slice(0, 8)}… · expires {new Date(intent.expiresAt).toLocaleTimeString()}
-              </p>
-            </div>
+          {canPurchase && payments.data && payments.data.payments.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Payment history</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ul className="flex flex-col divide-y divide-[var(--fs-border)]">
+                  {payments.data.payments.map((p) => (
+                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-2xs">
+                      <div className="min-w-0">
+                        <div className="text-ink">{p.planCode} · {p.amountDisplay} {p.currency}</div>
+                        <div className="fs-data text-ink-faint">{p.reference} · {p.provider}{p.channel ? ` · ${p.channel}` : ""}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge tone={p.status === "SUCCEEDED" ? "success" : p.status === "REFUNDED" ? "warning" : "danger"}>{p.status}</Badge>
+                        <span className="fs-data text-ink-faint">{p.paidAt ? new Date(p.paidAt).toLocaleDateString() : "—"}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </CardContent>
+            </Card>
           )}
 
           <p className="text-2xs leading-relaxed text-ink-faint">
-            Entitlements change only when a matching onchain transfer is verified — never from client input. Paid research
-            services additionally require the legal review gates before commercial activation.
+            Paystack hosts checkout and stores your payment method. Entitlements change only after server-side verification or a
+            signature-verified Paystack webhook — never from client input. Paid research services additionally require the legal
+            review gates before commercial activation.
           </p>
         </div>
       )}
+    </SectionShell>
+  );
+}
+
+function TeamSection({ account, canManage }: { account: AccountState; canManage: boolean }) {
+  const qc = useQueryClient();
+  const team = useQuery({
+    queryKey: ["workspace-team", account.activeWorkspaceId],
+    queryFn: () => api.get<TeamPayload>(`/api/v1/workspaces/${account.activeWorkspaceId}/team`),
+    enabled: canManage,
+  });
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("ANALYST");
+
+  const invite = useMutation({
+    mutationFn: () => api.post(`/api/v1/workspaces/${account.activeWorkspaceId}/invitations`, { email, role }),
+    onSuccess: () => {
+      setEmail("");
+      void qc.invalidateQueries({ queryKey: ["workspace-team"] });
+      void qc.invalidateQueries({ queryKey: ["entitlements"] });
+      toast.success("Invitation sent");
+    },
+    onError: (e) => toast.apiError("Invitation not sent", e),
+  });
+  const revoke = useMutation({
+    mutationFn: (id: string) => api.del(`/api/v1/invitations/${id}`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["workspace-team"] });
+      void qc.invalidateQueries({ queryKey: ["entitlements"] });
+    },
+    onError: (e) => toast.apiError("Invitation not revoked", e),
+  });
+  const changeRole = useMutation({
+    mutationFn: (input: { memberId: string; role: string }) =>
+      api.patch(`/api/v1/workspaces/${account.activeWorkspaceId}/memberships/${input.memberId}`, { role: input.role }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["workspace-team"] });
+      toast.success("Role updated");
+    },
+    onError: (e) => toast.apiError("Role not updated", e),
+  });
+
+  if (!canManage) return null;
+  const paymentRequired = team.error instanceof Error && "status" in team.error && team.error.status === 402;
+
+  return (
+    <SectionShell title="Team & seats" glyph="founder" id="fs-team">
+      {team.isLoading && <LoadingState rows={2} label="Team loading" />}
+      {team.isError && (
+        paymentRequired ? (
+          <Card>
+            <CardContent>
+              <p className="text-xs leading-relaxed text-ink-muted">
+                Team management is a Team/Enterprise feature. Upgrade to invite members, assign roles and manage seats.
+              </p>
+            </CardContent>
+          </Card>
+        ) : (
+          <ErrorState title="Team unavailable" message={(team.error as Error).message} onRetry={() => team.refetch()} />
+        )
+      )}
+      {team.data && (
+        <div className="flex flex-col gap-3">
+          <Card>
+            <CardContent className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="fs-label">Seats</div>
+                <span className="fs-data text-2xs text-ink-muted">
+                  {team.data.seats.used} / {team.data.seats.limit === -1 ? "Unlimited" : team.data.seats.limit} used
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-[var(--fs-border)]" aria-hidden="true">
+                <div
+                  className="h-full rounded-full bg-[var(--fs-accent)]"
+                  style={{ width: team.data.seats.limit === -1 ? "100%" : `${Math.min(100, Math.round((team.data.seats.used / Math.max(1, team.data.seats.limit)) * 100))}%` }}
+                />
+              </div>
+              <div className="fs-data text-2xs text-ink-faint">
+                {team.data.seats.members} member(s) · {team.data.seats.pendingInvitations} pending invitation(s)
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle className="text-sm">Members</CardTitle></CardHeader>
+            <CardContent className="flex flex-col gap-2">
+              {team.data.members.map((m) => (
+                <div key={m.membershipId} className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--fs-border)] pb-2 last:border-0 last:pb-0">
+                  <div className="min-w-0">
+                    <div className="text-xs text-ink">{m.name ?? m.email}</div>
+                    <div className="fs-data text-2xs text-ink-faint">{m.email}</div>
+                  </div>
+                  <Select
+                    size="sm"
+                    aria-label={`Role for ${m.email}`}
+                    value={m.role}
+                    options={["OWNER", "ADMIN", "ANALYST", "VIEWER"].map((r) => ({ value: r, label: r }))}
+                    onValueChange={(next) => changeRole.mutate({ memberId: m.membershipId, role: next })}
+                  />
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle className="text-sm">Invite a member</CardTitle></CardHeader>
+            <CardContent className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-end gap-2">
+                <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@example.com" type="email" aria-label="Invite email" className="max-w-xs" />
+                <Select size="sm" aria-label="Invite role" value={role} onValueChange={setRole} options={["ADMIN", "ANALYST", "VIEWER"].map((r) => ({ value: r, label: r }))} />
+                <Button size="sm" disabled={!email || invite.isPending} loading={invite.isPending} onClick={() => invite.mutate()}>
+                  Send invite
+                </Button>
+              </div>
+              {team.data.invitations.length > 0 && (
+                <ul className="flex flex-col gap-1">
+                  {team.data.invitations.map((i) => (
+                    <li key={i.id} className="flex items-center justify-between gap-2 text-2xs text-ink-muted">
+                      <span>{i.email} · {i.role} · expires {new Date(i.expiresAt).toLocaleDateString()}</span>
+                      <Button size="sm" variant="ghost" onClick={() => revoke.mutate(i.id)}>Revoke</Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </SectionShell>
+  );
+}
+
+function AuditExportSection({ account, canManage }: { account: AccountState; canManage: boolean }) {
+  const entitlements = useEntitlements();
+  if (!canManage) return null;
+  const allowed = hasEntitlement(entitlements.data?.entitlements, "auditExports");
+  return (
+    <SectionShell title="Audit export" glyph="attestation" id="fs-audit-export">
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm text-ink">Workspace audit trail</div>
+            <p className="mt-1 text-2xs leading-relaxed text-ink-muted">
+              Download the workspace-scoped audit log as CSV for compliance and incident review.
+            </p>
+          </div>
+          {allowed ? (
+            isDemoActive() ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = [
+                    "createdAt,action,actor,summary",
+                    `${new Date().toISOString()},DEMO_AUDIT_EVENT,demo-user,"Demo workspace audit row — no server call was made."`,
+                  ].join("\n");
+                  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = `foundrysignal-demo-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+                  link.click();
+                  URL.revokeObjectURL(url);
+                  toast.success("Demo audit CSV downloaded locally");
+                }}
+                className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary transition-colors duration-fast hover:border-[var(--fs-border-strong)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus-ring)]"
+              >
+                Export CSV
+              </button>
+            ) : (
+              <a
+                href={`/api/v1/workspaces/${account.activeWorkspaceId}/audit/export?format=csv`}
+                download
+                className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary transition-colors duration-fast hover:border-[var(--fs-border-strong)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fs-focus-ring)]"
+              >
+                Export CSV
+              </a>
+            )
+          ) : (
+            <Badge tone="warning">Team plan required</Badge>
+          )}
+        </CardContent>
+      </Card>
     </SectionShell>
   );
 }
@@ -850,7 +1158,8 @@ export function SettingsView({
   const canPurchase = account.workspaceRole === "OWNER" || account.workspaceRole === "ADMIN";
   // /settings?checkout=<planCode> deep link from the pricing page.
   const searchParams = useSearchParams();
-  const checkoutParam = searchParams?.get("checkout")?.toUpperCase() ?? null;
+  const routeParams = useApp((s) => s.params);
+  const checkoutParam = (routeParams.checkout ?? searchParams?.get("checkout"))?.toUpperCase() ?? null;
 
   const caps = useQuery({ queryKey: ["capabilities"], queryFn: () => api.get<Capabilities>("/api/v1/capabilities"), enabled: isPlatformAdmin });
   const providers = useQuery({ queryKey: ["providers"], queryFn: () => api.get<{ providers: ProviderRow[] }>("/api/v1/providers"), enabled: isPlatformAdmin });
@@ -1021,6 +1330,8 @@ export function SettingsView({
       <SecuritySection />
 
       <BillingSection canPurchase={canPurchase} requestedPlan={checkoutParam} />
+      <TeamSection account={account} canManage={canPurchase} />
+      <AuditExportSection account={account} canManage={canPurchase} />
 
       <SectionShell title="Practice transactions" glyph="onchain" id="fs-practice">
         <PracticeTransactionsCard />

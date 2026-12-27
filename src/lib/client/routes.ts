@@ -83,13 +83,21 @@ export function sectionToPath(section: Section, params: Record<string, string> =
   if (section === "dossier") {
     const slug = params.slug?.trim();
     if (!slug) return "/discover";
-    return `/ventures/${encodeURIComponent(slug)}`;
+    return `/ventures/${encodeURIComponent(slug)}${params.tab ? `?tab=${encodeURIComponent(params.tab)}` : ""}`;
   }
   const base = SECTION_PATHS[section] ?? "/";
   if (section === "research") {
     const qs = new URLSearchParams();
     if (params.venture) qs.set("venture", params.venture);
     if (params.run) qs.set("run", params.run);
+    const s = qs.toString();
+    return s ? `${base}?${s}` : base;
+  }
+  if (section === "settings") {
+    const qs = new URLSearchParams();
+    if (params.checkout) qs.set("checkout", params.checkout);
+    if (params.billing) qs.set("billing", params.billing);
+    if (params.reference) qs.set("reference", params.reference);
     const s = qs.toString();
     return s ? `${base}?${s}` : base;
   }
@@ -116,7 +124,12 @@ export function pathToSection(pathname: string, search: string): RouteMatch | nu
     const slug = segs[1];
     if (!slug) return null; // /ventures alone is not a route
     if (segs.length > 2) return null;
-    return { section: "dossier", params: { slug } };
+    const params: Record<string, string> = { slug };
+    if (search) {
+      const tab = new URLSearchParams(search).get("tab");
+      if (tab) params.tab = tab;
+    }
+    return { section: "dossier", params };
   }
 
   if (segs.length > 1) return null; // all other routes are single-segment
@@ -138,12 +151,16 @@ export function pathToSection(pathname: string, search: string): RouteMatch | nu
       if (q) params.q = q;
     }
     if (section === "auth") {
-      const invite = qs.get("invite");
-      const verify = qs.get("verify");
-      const reset = qs.get("reset");
-      if (invite) params.invite = invite;
-      if (verify) params.verify = verify;
-      if (reset) params.reset = reset;
+      for (const key of ["invite", "verify", "reset", "mode", "oauth", "sso"] as const) {
+        const value = qs.get(key);
+        if (value) params[key] = value;
+      }
+    }
+    if (section === "settings") {
+      for (const key of ["checkout", "billing", "reference"] as const) {
+        const value = qs.get(key);
+        if (value) params[key] = value;
+      }
     }
   }
   return { section, params };

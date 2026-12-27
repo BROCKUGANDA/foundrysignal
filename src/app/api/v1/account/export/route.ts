@@ -9,6 +9,7 @@ export const GET = handler(async ({ requestId }) => {
   const data = await exportAccountData(ctx.userId);
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "ACCOUNT_EXPORT",
     targetType: "USER",
     targetId: ctx.userId,

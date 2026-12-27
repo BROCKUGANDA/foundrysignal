@@ -489,7 +489,7 @@ export async function collectOpsStatus(opts?: { probeNetwork?: boolean }): Promi
       select: { runAt: true },
     });
     oldestQueuedMinutes = oldest ? Math.max(0, (Date.now() - oldest.runAt.getTime()) / 60_000) : null;
-    stuckPayments = await db.cryptoPaymentIntent.count({
+    stuckPayments = await db.billingCheckout.count({
       where: { status: "PENDING", createdAt: { lt: new Date(Date.now() - 30 * 60_000) } },
     });
     uncertainTrades = await db.transactionRecord.count({ where: { status: "UNCERTAIN" } });

@@ -215,6 +215,13 @@ export async function completeOAuth(input: {
   if (user && user.status !== "ACTIVE") {
     throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
   }
+  if (user && !user.emailVerifiedAt) {
+    throw new ApiHttpError(
+      "CONFLICT",
+      "This email has an unverified account. Verify it with the original password before linking a provider.",
+      false,
+    );
+  }
   if (!user) {
     user = await db.user.create({
       data: {

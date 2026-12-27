@@ -1,14 +1,16 @@
 // Venture registry domain service. No fabricated data — the registry grows
 // only through real ingestion or admin entry.
 
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { slugifyVenture } from "@/lib/domain/shared/slug";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
-import { enqueue } from "@/lib/jobs/queue";
+import { collectionPriorityForWorkspace, enqueue } from "@/lib/jobs/queue";
 import { isValidSolanaAddress } from "@/lib/providers/solana";
 import { ApiHttpError } from "@/lib/contracts/http";
-import { getEntitlements, planLimit } from "@/lib/domain/billing/entitlements";
+import { dossierAccessLevel, getEntitlements, planLimit } from "@/lib/domain/billing/entitlements";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { z } from "zod";
 
 export const VENTURE_CATEGORIES = ["DEFI", "INFRA", "DEVTOOLS", "PAYMENTS", "CONSUMER", "GAMING", "RWA", "OTHER"] as const;
@@ -23,6 +25,7 @@ export const CreateVentureSchema = z.object({
   githubRepoUrl: z.string().url().max(500).optional().or(z.literal("")),
   xHandle: z.string().max(80).optional().or(z.literal("")),
   mint: z.string().max(64).optional().or(z.literal("")),
+  visibility: z.enum(["PUBLIC", "WORKSPACE"]).default("PUBLIC"),
 });
 
 export function parseGithubEntity(urlStr: string): { kind: "ORG" | "REPO"; owner: string; repo?: string; orgId: string } | null {
@@ -84,6 +87,18 @@ async function attachIdentityIfMissing(
 export async function createVenture(input: unknown, actorId: string, opts?: { workspaceId?: string }): Promise<CreateVentureResult> {
   const parsed = CreateVentureSchema.parse(input);
   const name = parsed.name.trim();
+  const collectionPriority = opts?.workspaceId ? await collectionPriorityForWorkspace(opts.workspaceId) : 0;
+  if (parsed.visibility === "WORKSPACE") {
+    if (!opts?.workspaceId) {
+      throw new ApiHttpError("VALIDATION_FAILED", "Workspace-private ventures require an active workspace.", false);
+    }
+    const entitlements = await getEntitlements(opts.workspaceId);
+    if (dossierAccessLevel(entitlements) !== "FULL") {
+      throw new ApiHttpError("PAYMENT_REQUIRED", "Workspace-private dossiers require Full dossier access. Upgrade your plan.", false, {
+        feature: "dossierAccess",
+      });
+    }
+  }
 
   const website = parsed.websiteUrl ? normalizeWebsite(parsed.websiteUrl) : null;
   if (parsed.websiteUrl && !website) {
@@ -109,6 +124,9 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
   if (website) {
     const canonical = await db.venture.findUnique({ where: { websiteKey: website.domain } });
     if (canonical) {
+      if (canonical.visibility !== "PUBLIC" && canonical.workspaceId !== opts?.workspaceId) {
+        throw new ApiHttpError("CONFLICT", "That website is already registered to another workspace.", false);
+      }
       const attached: Array<{ type: string; externalId: string }> = [];
       if (await attachIdentityIfMissing(canonical.id, "WEBSITE", website.domain, website.url)) {
         attached.push({ type: "WEBSITE", externalId: website.domain });
@@ -131,6 +149,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
         jobs.push(
           await enqueue({
             kind: "collect_website",
+            priority: collectionPriority,
             idempotencyKey: `collect_website:${canonical.id}:${website.domain}:${Date.now()}`,
             payload: { ventureId: canonical.id, url: website.url },
           })
@@ -140,6 +159,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
         jobs.push(
           await enqueue({
             kind: "collect_github_repo",
+            priority: collectionPriority,
             idempotencyKey: `collect_gh_repo:${canonical.id}:${ghRepo.owner}/${ghRepo.repo}:${Date.now()}`,
             payload: { ventureId: canonical.id, owner: ghRepo.owner, repo: ghRepo.repo },
           })
@@ -148,20 +168,26 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
         jobs.push(
           await enqueue({
             kind: "collect_github_org",
+            priority: collectionPriority,
             idempotencyKey: `collect_gh_org:${canonical.id}:${ghOrg.owner}:${Date.now()}`,
             payload: { ventureId: canonical.id, org: ghOrg.owner, maxRepos: 3 },
           })
         );
       }
       if (parsed.mint) {
+        const existingMint = await db.tokenAsset.findUnique({ where: { mint: parsed.mint }, select: { ventureId: true } });
+        if (existingMint && existingMint.ventureId !== canonical.id) {
+          throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
+        }
         await db.tokenAsset.upsert({
           where: { mint: parsed.mint },
           create: { ventureId: canonical.id, mint: parsed.mint, association: "CLAIMED" },
-          update: { ventureId: canonical.id },
+          update: {},
         });
         jobs.push(
           await enqueue({
             kind: "collect_solana_mint",
+            priority: collectionPriority,
             idempotencyKey: `collect_sol_mint:${canonical.id}:${parsed.mint}:${Date.now()}`,
             payload: { ventureId: canonical.id, mint: parsed.mint },
           })
@@ -188,44 +214,52 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     }
   }
 
-  // Plan quota: savedVentures caps new venture intake per workspace. Members'
-  // submissions count together; re-submissions that dedup to an existing venture
-  // are already returned above and never consume quota.
-  if (opts?.workspaceId) {
-    const entitlements = await getEntitlements(opts.workspaceId);
-    const limit = planLimit(entitlements, "savedVentures");
-    if (limit !== -1) {
-      const memberIds = (await db.membership.findMany({ where: { workspaceId: opts.workspaceId }, select: { userId: true } })).map((m) => m.userId);
-      const used = await db.venture.count({ where: { createdById: { in: memberIds } } });
-      if (used >= limit) {
-        throw new ApiHttpError(
-          "PAYMENT_REQUIRED",
-          `Saved venture limit reached: your plan includes ${limit} venture(s). Upgrade your plan to register more.`,
-          false,
-          { limit, used },
-        );
-      }
-    }
-  }
+  // Plan quota: ventureRegistrations caps new workspace registrations. Members
+  // share the workspace cap; dedup re-submissions never consume quota. The
+  // count+create runs under the workspace row lock so concurrent requests
+  // cannot overshoot the limit.
+  type VentureClient = Pick<Prisma.TransactionClient, "venture">;
+  const createRow = async (tx: VentureClient) => {
+    let slug = slugifyVenture(name);
+    const clash = await tx.venture.findUnique({ where: { slug } });
+    if (clash) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
+    return tx.venture.create({
+      data: {
+        name,
+        slug,
+        tagline: parsed.tagline?.trim() || null,
+        description: parsed.description?.trim() || null,
+        category: parsed.category,
+        website: website?.url ?? null,
+        websiteKey: website?.domain ?? null,
+        createdById: actorId,
+        workspaceId: opts?.workspaceId ?? null,
+        visibility: parsed.visibility,
+        source: "USER_SUBMITTED",
+      },
+    });
+  };
 
-  // Unique slug with collision suffix
-  let slug = slugifyVenture(name);
-  const clash = await db.venture.findUnique({ where: { slug } });
-  if (clash) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
-
-  const venture = await db.venture.create({
-    data: {
-      name,
-      slug,
-      tagline: parsed.tagline?.trim() || null,
-      description: parsed.description?.trim() || null,
-      category: parsed.category,
-      website: website?.url ?? null,
-      websiteKey: website?.domain ?? null,
-      createdById: actorId,
-      source: "USER_SUBMITTED",
-    },
-  });
+  const workspaceId = opts?.workspaceId;
+  const venture = workspaceId
+    ? await withWorkspaceLock(workspaceId, async (tx) => {
+        const entitlements = await getEntitlements(workspaceId);
+        const limit = planLimit(entitlements, "ventureRegistrations");
+        if (limit !== -1) {
+          const used = await tx.venture.count({ where: { workspaceId } });
+          if (used >= limit) {
+            throw new ApiHttpError(
+              "PAYMENT_REQUIRED",
+              `Venture registration limit reached: your plan includes ${limit} venture(s). Upgrade your plan to register more.`,
+              false,
+              { limit, used },
+            );
+          }
+        }
+        return createRow(tx);
+      })
+    : await createRow(db);
+  const slug = venture.slug;
 
   const identities: Array<{ type: string; externalId: string }> = [];
   if (website) {
@@ -270,6 +304,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     jobs.push(
       await enqueue({
         kind: "collect_website",
+        priority: collectionPriority,
         idempotencyKey: `collect_website:${venture.id}:${website.domain}:${Date.now()}`,
         payload: { ventureId: venture.id, url: website.url, claimId: claim.id },
       })
@@ -279,6 +314,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     jobs.push(
       await enqueue({
         kind: "collect_github_repo",
+        priority: collectionPriority,
         idempotencyKey: `collect_gh_repo:${venture.id}:${ghRepo.owner}/${ghRepo.repo}:${Date.now()}`,
         payload: { ventureId: venture.id, owner: ghRepo.owner, repo: ghRepo.repo },
       })
@@ -287,6 +323,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     jobs.push(
       await enqueue({
         kind: "collect_github_org",
+        priority: collectionPriority,
         idempotencyKey: `collect_gh_org:${venture.id}:${ghOrg.owner}:${Date.now()}`,
         payload: { ventureId: venture.id, org: ghOrg.owner, maxRepos: 3 },
       })
@@ -302,6 +339,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     jobs.push(
       await enqueue({
         kind: "collect_solana_mint",
+        priority: collectionPriority,
         idempotencyKey: `collect_sol_mint:${venture.id}:${parsed.mint}:${Date.now()}`,
         payload: { ventureId: venture.id, mint: parsed.mint },
       })
@@ -309,6 +347,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     jobs.push(
       await enqueue({
         kind: "collect_market_snapshot",
+        priority: collectionPriority,
         idempotencyKey: `market_snap:${venture.id}:${parsed.mint}:${Date.now()}`,
         payload: { ventureId: venture.id, mint: parsed.mint },
       })
@@ -331,7 +370,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     relation: "SUPPORTS",
   });
 
-  await recordAudit({ actorId, action: "VENTURE_CREATE", targetType: "VENTURE", targetId: venture.id, summary: `Registered venture ${name}` });
+  await recordAudit({ actorId, workspaceId: opts?.workspaceId ?? null, action: "VENTURE_CREATE", targetType: "VENTURE", targetId: venture.id, summary: `Registered venture ${name}` });
 
   return { ventureId: venture.id, slug, jobs, identities, existing: false };
 }

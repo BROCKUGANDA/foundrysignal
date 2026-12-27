@@ -133,7 +133,8 @@ describe("evaluateReadiness", () => {
       payout: null,
       fallback: null,
     });
-    expect(result.blockers).toContain("payout-wallet-configured");
+    expect(result.blockers).not.toContain("payout-wallet-configured");
+    expect(result.checks.some((c) => c.id === "paystack-billing" && c.status === "PASS")).toBe(true);
     expect(result.warnings).toContain("rpc-fallback");
   });
 

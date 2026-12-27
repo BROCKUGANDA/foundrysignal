@@ -37,6 +37,7 @@ export function asciiSafe(value: string): string {
 
 export interface AuditInput {
   actorId?: string | null;
+  workspaceId?: string | null;
   action: string;
   targetType?: string;
   targetId?: string;
@@ -48,6 +49,7 @@ async function writeAudit(input: AuditInput, summary: string, metadata: string |
   await db.auditEvent.create({
     data: {
       actorId: input.actorId ?? null,
+      workspaceId: input.workspaceId ?? null,
       action: input.action,
       targetType: input.targetType,
       targetId: input.targetId,

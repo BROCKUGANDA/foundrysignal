@@ -289,14 +289,15 @@ export function evaluateReadiness(input: ReadinessInput): EvaluatedReadiness {
     });
   }
 
-  // ── Payment wallet ─────────────────────────────────────────────────────
+  // ── Optional Solana treasury wallet ────────────────────────────────────
+  // Self-serve billing is hosted by Paystack; a Solana payout wallet is only
+  // relevant when an operator explicitly configures one for onchain payouts.
   if (!config.payoutWallet) {
     add({
-      id: "payout-wallet-configured",
-      title: "Payout wallet configured",
-      status: "FAIL",
-      detail: "PAYOUT_WALLET is empty; checkout reports CONFIGURATION_REQUIRED and no payment intent can exist.",
-      remediation: "Set PAYOUT_WALLET to the treasury wallet that receives USDC subscriptions.",
+      id: "paystack-billing",
+      title: "Billing does not require a Solana payout wallet",
+      status: "PASS",
+      detail: "Self-serve billing is hosted by Paystack. PAYOUT_WALLET is optional for onchain payout tooling.",
     });
   } else if (!isValidSolanaAddress(config.payoutWallet)) {
     add({

@@ -71,8 +71,10 @@ routes over HTTP. Accounts with TOTP still require the second factor after OAuth
 
 Registration records explicit Terms of Service acceptance with a version stamp;
 OAuth-created accounts still need a consent step before public launch. A
-checkout watcher settles pending USDC intents server-side so a payment is not
-lost when the payer closes the tab. The public `/accessibility` page states the
+billing reconciliation settles pending Paystack checkouts server-side so a
+payment is not lost when the payer closes the tab. Paid plans renew monthly
+through Paystack and are managed from Settings → Billing → Manage subscription.
+Run `bun run billing:paystack:setup` once to create/update the Paystack plans. The public `/accessibility` page states the
 current state honestly and does not claim WCAG conformance before an audit.
 See `docs/COMMERCIALIZATION_LEGAL_PACK.md` and `docs/OPERATIONS_READINESS.md`
 for the remaining commercialization and operational gates.
@@ -85,7 +87,7 @@ public launch.
 
 Optional capability env vars (honest states when absent — never simulated):
 `GITHUB_TOKEN` (repository collection) · `SOLANA_RPC_URL` · `HELIUS_API_KEY` ·
-`PAYOUT_WALLET` + `USDC_MINT` (onchain USDC checkout) · `RESEND_API_KEY` ·
+`PAYSTACK_SECRET_KEY` + `PAYSTACK_WEBHOOK_SECRET` (hosted Paystack checkout) · `RESEND_API_KEY` ·
 `TRADING_ENABLED=false` (execution gated pending product/jurisdiction/provider/
 security review).
 

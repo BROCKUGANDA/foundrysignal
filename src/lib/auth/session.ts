@@ -79,7 +79,7 @@ export async function resolveSession(): Promise<ResolvedSession | null> {
   const session = await db.session.findUnique({ where: { tokenHash: sha256(token) } });
   if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
   const user = await db.user.findUnique({ where: { id: session.userId } });
-  if (!user || user.status === "DELETED") return null;
+  if (!user || user.status !== "ACTIVE") return null;
   return { sessionId: session.id, userId: session.userId, activeWsId: session.activeWsId, expiresAt: session.expiresAt };
 }
 

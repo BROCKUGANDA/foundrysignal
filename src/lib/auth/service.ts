@@ -156,6 +156,9 @@ function checkRegisterThrottle(ip: string): void {
 export async function registerUser(input: unknown, ip: string) {
   checkRegisterThrottle(ip);
   const { email, password, name, userType, termsVersion } = RegisterSchema.parse(input);
+  if (termsVersion !== TERMS_VERSION) {
+    throw new ApiHttpError("CONFLICT", "The Terms have changed. Reload and read the current version.", false);
+  }
   const eHash = emailHash(email);
   const existing = await db.user.findUnique({ where: { emailHash: eHash } });
   if (existing) throw new ApiHttpError("CONFLICT", "An account with this email already exists.", false);

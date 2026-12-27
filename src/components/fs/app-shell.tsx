@@ -24,6 +24,7 @@ import { useApp, type Section } from "@/lib/client/store";
 import { api, type AccountState, type Capabilities } from "@/lib/client/api";
 import { Drawer, DrawerContent } from "@/components/fs/ui/overlay";
 import { getRoleWorkspace } from "@/lib/client/role-workspace";
+import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
 
 interface NavEntry {
   section: Section;
@@ -67,6 +68,10 @@ export function AppShell({
   const setSidebarOpen = useApp((s) => s.setSidebarOpen);
   const [globalQ, setGlobalQ] = React.useState("");
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const [isDesktop, setIsDesktop] = React.useState(false);
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  const menuButtonRef = React.useRef<HTMLButtonElement>(null);
+  const wasSidebarOpen = React.useRef(false);
 
   const caps = useQuery({
     queryKey: ["capabilities"],
@@ -74,7 +79,10 @@ export function AppShell({
     staleTime: 60_000,
   });
 
-  const workspace = getRoleWorkspace(account);
+  const entitlements = useEntitlements();
+  const workspace = getRoleWorkspace(account, {
+    rooms: hasEntitlement(entitlements.data?.entitlements, "researchRooms"),
+  });
   const availableEntries: NavEntry[] = [
     { section: "dashboard", label: "Workspace", glyph: "venture", hint: workspace.title },
     ...PLATFORM_NAV,
@@ -86,20 +94,47 @@ export function AppShell({
   const navEntries = navigation.flatMap((target) => availableEntries.filter((entry) => entry.section === target));
   const platformEntries = navEntries.filter((entry) => entry.section !== "settings" && entry.section !== "admin");
 
-  // Mobile drawer hygiene: Escape closes, body scroll locks while open.
   React.useEffect(() => {
-    if (!sidebarOpen) return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const update = () => setIsDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  // Mobile drawer hygiene: Escape closes, body scroll locks while open, and
+  // focus returns to the menu trigger when the drawer closes on mobile.
+  React.useEffect(() => {
+    if (!sidebarOpen) {
+      if (wasSidebarOpen.current && !isDesktop) menuButtonRef.current?.focus();
+      wasSidebarOpen.current = false;
+      return;
+    }
+    wasSidebarOpen.current = true;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setSidebarOpen(false);
     };
     window.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
-    if (window.innerWidth < 1024) document.body.style.overflow = "hidden";
+    if (!isDesktop) document.body.style.overflow = "hidden";
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
     };
-  }, [sidebarOpen, setSidebarOpen]);
+  }, [sidebarOpen, setSidebarOpen, isDesktop]);
+
+  // "/" focuses the global venture search (unless typing in a field).
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const isActive = (entry: NavEntry) =>
     section === entry.section ||
@@ -119,6 +154,7 @@ export function AppShell({
         className="fs-glass fs-safe-top fixed inset-x-0 top-0 z-30 flex h-12 items-center gap-2 border-b border-[var(--fs-border)] px-2 lg:hidden"
       >
         <button
+          ref={menuButtonRef}
           type="button"
           aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
           aria-expanded={sidebarOpen}
@@ -149,6 +185,8 @@ export function AppShell({
       {/* ── Sidebar ────────────────────────────────────────────────── */}
       <aside
         aria-label="Platform navigation"
+        aria-hidden={!isDesktop && !sidebarOpen ? true : undefined}
+        inert={!isDesktop && !sidebarOpen ? true : undefined}
         className={cn(
           "fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-[var(--fs-border)] bg-bg",
           "transition-transform duration-normal ease-out",
@@ -251,6 +289,7 @@ export function AppShell({
               <Icon name="search" size={13} />
             </span>
             <Input
+              ref={searchRef}
               value={globalQ}
               onChange={(event) => setGlobalQ(event.target.value)}
               placeholder="Search ventures…"

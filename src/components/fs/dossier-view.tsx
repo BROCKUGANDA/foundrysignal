@@ -114,9 +114,33 @@ type TabKey =
   | "history"
   | "reports";
 
-export function DossierView({ slug }: { slug: string }) {
+const DOSSIER_TABS: readonly TabKey[] = [
+  "overview", "founders", "product", "development", "evidence", "onchain", "markets", "history", "reports",
+];
+
+function isTabKey(value: string | undefined): value is TabKey {
+  return !!value && (DOSSIER_TABS as readonly string[]).includes(value);
+}
+
+export function DossierView({
+  slug,
+  account,
+  tab: tabProp,
+}: {
+  slug: string;
+  account?: AccountState | null;
+  tab?: string;
+}) {
   const navigate = useApp((s) => s.navigate);
   const qc = useQueryClient();
+  const [tab, setTab] = React.useState<TabKey>(isTabKey(tabProp) ? tabProp : "overview");
+  React.useEffect(() => {
+    if (isTabKey(tabProp)) setTab(tabProp);
+  }, [tabProp]);
+  const changeTab = (next: TabKey) => {
+    setTab(next);
+    navigate("dossier", { slug, tab: next });
+  };
 
   const dossier = useQuery({
     queryKey: ["dossier", slug],
@@ -306,8 +330,11 @@ export function DossierView({ slug }: { slug: string }) {
 
       {/* ── Tabs ───────────────────────────────────────────────────── */}
       <TabbedPanels<TabKey>
+        id="fs-dossier-tabs"
         ariaLabel="Dossier sections"
         items={tabs}
+        value={tab}
+        onValueChange={changeTab}
         panels={{
           overview: () => (
             <div className="grid gap-5 lg:grid-cols-[1.25fr_0.75fr]">
@@ -400,7 +427,7 @@ export function DossierView({ slug }: { slug: string }) {
                     onSelect={(id) => {
                       // Graph selection is a jump into the evidence tab.
                       const node = graph.nodes.find((n) => n.id === id);
-                      if (node) void navigate("dossier", { slug });
+                      if (node) changeTab("evidence");
                     }}
                   />
                 </SectionShell>
@@ -486,9 +513,15 @@ export function DossierView({ slug }: { slug: string }) {
             </div>
           ),
 
-          evidence: () => <EvidenceTab slug={slug} claims={d.claims} />,
+          evidence: () => <EvidenceTab slug={slug} claims={d.claims} disputes={d.disputes} />,
 
-          onchain: () => <OnchainTab dossier={d} slug={slug} />,
+          onchain: () => (
+            <OnchainTab
+              dossier={d}
+              slug={slug}
+              canEdit={!!account && ["OWNER", "ADMIN", "ANALYST"].includes(account.workspaceRole)}
+            />
+          ),
 
           markets: () => <MarketsTab dossier={d} slug={slug} />,
 
@@ -850,7 +883,15 @@ function RaiseDisputeCard({ claims }: { claims: Dossier["claims"] }) {
   );
 }
 
-function EvidenceTab({ slug, claims }: { slug: string; claims: Dossier["claims"] }) {
+function EvidenceTab({
+  slug,
+  claims,
+  disputes,
+}: {
+  slug: string;
+  claims: Dossier["claims"];
+  disputes: Dossier["disputes"];
+}) {
   const evidence = useQuery({
     queryKey: ["evidence", slug],
     queryFn: () => api.get<EvidenceRecord[]>(`/api/v1/ventures/${slug}/evidence`),
@@ -872,6 +913,23 @@ function EvidenceTab({ slug, claims }: { slug: string; claims: Dossier["claims"]
   if (records.length === 0) {
     return (
       <div className="flex flex-col gap-4">
+        {disputes.length > 0 && (
+          <SectionShell title="Disputes & corrections" glyph="risk">
+            <ul className="flex flex-col gap-2">
+              {disputes.map((dispute) => (
+                <li key={dispute.id} className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone={dispute.resolution === "RESOLVED" ? "success" : "warning"} size="sm">
+                      {dispute.kind.replaceAll("_", " ")} · {dispute.resolution.replaceAll("_", " ")}
+                    </Badge>
+                    <span className="fs-data text-2xs text-ink-faint">{timeAgo(dispute.createdAt)}</span>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{dispute.statement}</p>
+                </li>
+              ))}
+            </ul>
+          </SectionShell>
+        )}
         <RaiseDisputeCard claims={claims} />
         <EmptyState
           glyph="evidence"
@@ -884,6 +942,23 @@ function EvidenceTab({ slug, claims }: { slug: string; claims: Dossier["claims"]
 
   return (
     <div className="flex flex-col gap-4">
+      {disputes.length > 0 && (
+        <SectionShell title="Disputes & corrections" glyph="risk">
+          <ul className="flex flex-col gap-2">
+            {disputes.map((dispute) => (
+              <li key={dispute.id} className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={dispute.resolution === "RESOLVED" ? "success" : "warning"} size="sm">
+                    {dispute.kind.replaceAll("_", " ")} · {dispute.resolution.replaceAll("_", " ")}
+                  </Badge>
+                  <span className="fs-data text-2xs text-ink-faint">{timeAgo(dispute.createdAt)}</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{dispute.statement}</p>
+              </li>
+            ))}
+          </ul>
+        </SectionShell>
+      )}
       <RaiseDisputeCard claims={claims} />
       <div className="flex flex-col gap-2.5">
         <p className="fs-data text-2xs text-ink-faint">
@@ -1045,7 +1120,18 @@ function ChainAssetsPanel({ slug }: { slug: string }) {
   );
 }
 
-function OnchainTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
+function OnchainTab({ dossier, slug, canEdit }: { dossier: Dossier; slug: string; canEdit: boolean }) {
+  const qc = useQueryClient();
+  const [mintInput, setMintInput] = React.useState("");
+  const associateMint = useMutation({
+    mutationFn: () => api.post<{ queued?: number }>(`/api/v1/ventures/${slug}/token`, { mint: mintInput.trim() }),
+    onSuccess: () => {
+      setMintInput("");
+      toast.success("Solana mint association recorded; collection queued.");
+      void qc.invalidateQueries({ queryKey: ["dossier", slug] });
+    },
+    onError: (error) => toast.apiError("Could not associate mint", error),
+  });
   const mint = dossier.tokenAssets[0];
   const observation = mint ? dossier.onchainObservations.find((item) => item.kind === "MINT_METADATA") : null;
   const payload = observation?.payload as Record<string, unknown> | undefined;
@@ -1053,6 +1139,40 @@ function OnchainTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
   return (
     <div className="flex flex-col gap-5">
       <ChainAssetsPanel slug={slug} />
+      {canEdit && (
+        <SectionShell title="Solana mint association" glyph="token">
+          <form
+            className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end"
+            aria-label="Associate a Solana token mint with this venture"
+            onSubmit={(event) => {
+              event.preventDefault();
+              associateMint.mutate();
+            }}
+          >
+            <Field id="fs-dossier-mint" label="Token mint" hint="Base58 Solana mint address. The association is a claim until supporting evidence is reviewed." required>
+              {(props) => (
+                <Input
+                  {...props}
+                  mono
+                  value={mintInput}
+                  onChange={(event) => setMintInput(event.target.value)}
+                  placeholder="So11111111111111111111111111111111111111112"
+                  maxLength={64}
+                />
+              )}
+            </Field>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!mintInput.trim()}
+              loading={associateMint.isPending}
+              loadingLabel="Recording"
+            >
+              Associate mint
+            </Button>
+          </form>
+        </SectionShell>
+      )}
       {mint && observation && payload ? (
         <TokenCard
           structure={{

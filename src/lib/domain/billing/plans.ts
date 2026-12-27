@@ -1,8 +1,31 @@
 // Plan catalog — configuration data, never hardcoded entitlement logic.
-// Prices are integer micros (USD). Marketing copy (feature bullets) lives in
-// the UI; entitlements live here as data consumed by server-side limits.
+// Prices are integer micros (USD). Marketing copy is generated from these
+// entitlements (see plan-copy.ts); server gates are the only authority.
 
 import { db } from "@/lib/db";
+
+export const PAID_PLAN_CODES = ["RESEARCHER", "PROFESSIONAL", "TEAM"] as const;
+export type PaidPlanCode = (typeof PAID_PLAN_CODES)[number];
+
+export type EntitlementKey =
+  | "dossierAccess"
+  | "ventureRegistrations"
+  | "researchRunsPerMonth"
+  | "watchlists"
+  | "alerts"
+  | "reportExport"
+  | "comparativeResearch"
+  | "savedSearches"
+  | "priorityCollection"
+  | "researchRooms"
+  | "rolePermissions"
+  | "auditExports"
+  | "apiAccess"
+  | "apiMonthlyCalls"
+  | "seats"
+  | "ssoScim";
+
+export type SupportTier = "STANDARD" | "DEDICATED";
 
 export interface PlanView {
   id: string;
@@ -11,32 +34,43 @@ export interface PlanView {
   monthlyPriceMicros: number;
   currency: string;
   enterprise: boolean;
+  supportTier: SupportTier;
   entitlements: Record<string, unknown>;
   sort: number;
 }
 
-const PLAN_SEED: Array<{
+interface PlanSeed {
   code: string;
   name: string;
   monthlyPriceMicros: number;
-  entitlements: Record<string, unknown>;
+  supportTier: SupportTier;
+  entitlements: Record<EntitlementKey, unknown>;
   sort: number;
-}> = [
+}
+
+export const PLAN_SEED: PlanSeed[] = [
   {
     code: "EXPLORER",
     name: "Explorer",
     monthlyPriceMicros: 0,
+    supportTier: "STANDARD",
     entitlements: {
       dossierAccess: "PUBLIC",
-      savedVentures: 10,
-      // Trial allowance: enough to experience the flagship analyst once,
-      // without making the paid plans pointless.
+      ventureRegistrations: 10,
       researchRunsPerMonth: 2,
       watchlists: 1,
       alerts: false,
       reportExport: false,
+      comparativeResearch: false,
+      savedSearches: 0,
+      priorityCollection: false,
+      researchRooms: false,
+      rolePermissions: false,
+      auditExports: false,
       apiAccess: false,
+      apiMonthlyCalls: 0,
       seats: 1,
+      ssoScim: false,
     },
     sort: 10,
   },
@@ -44,15 +78,24 @@ const PLAN_SEED: Array<{
     code: "RESEARCHER",
     name: "Researcher",
     monthlyPriceMicros: 39_000_000,
+    supportTier: "STANDARD",
     entitlements: {
       dossierAccess: "FULL",
-      savedVentures: 100,
+      ventureRegistrations: 100,
       researchRunsPerMonth: 25,
       watchlists: 5,
       alerts: true,
       reportExport: true,
+      comparativeResearch: false,
+      savedSearches: 0,
+      priorityCollection: false,
+      researchRooms: false,
+      rolePermissions: false,
+      auditExports: false,
       apiAccess: false,
+      apiMonthlyCalls: 0,
       seats: 1,
+      ssoScim: false,
     },
     sort: 20,
   },
@@ -60,9 +103,10 @@ const PLAN_SEED: Array<{
     code: "PROFESSIONAL",
     name: "Professional",
     monthlyPriceMicros: 99_000_000,
+    supportTier: "STANDARD",
     entitlements: {
       dossierAccess: "FULL",
-      savedVentures: 500,
+      ventureRegistrations: 500,
       researchRunsPerMonth: 100,
       watchlists: 20,
       alerts: true,
@@ -70,8 +114,13 @@ const PLAN_SEED: Array<{
       comparativeResearch: true,
       savedSearches: 50,
       priorityCollection: true,
+      researchRooms: false,
+      rolePermissions: false,
+      auditExports: false,
       apiAccess: false,
+      apiMonthlyCalls: 0,
       seats: 1,
+      ssoScim: false,
     },
     sort: 30,
   },
@@ -79,9 +128,10 @@ const PLAN_SEED: Array<{
     code: "TEAM",
     name: "Team",
     monthlyPriceMicros: 299_000_000,
+    supportTier: "STANDARD",
     entitlements: {
       dossierAccess: "FULL",
-      savedVentures: 2000,
+      ventureRegistrations: 2000,
       researchRunsPerMonth: 400,
       watchlists: 100,
       alerts: true,
@@ -95,6 +145,7 @@ const PLAN_SEED: Array<{
       apiAccess: true,
       apiMonthlyCalls: 50_000,
       seats: 5,
+      ssoScim: false,
     },
     sort: 40,
   },
@@ -102,23 +153,24 @@ const PLAN_SEED: Array<{
     code: "ENTERPRISE",
     name: "Enterprise",
     monthlyPriceMicros: -1, // custom pricing — quoted by sales, never a made-up number
+    supportTier: "DEDICATED",
     entitlements: {
       dossierAccess: "FULL",
-      savedVentures: -1,
+      ventureRegistrations: -1,
       researchRunsPerMonth: -1,
       watchlists: -1,
       alerts: true,
       reportExport: true,
       comparativeResearch: true,
+      savedSearches: -1,
+      priorityCollection: true,
       researchRooms: true,
       rolePermissions: true,
       auditExports: true,
       apiAccess: true,
       apiMonthlyCalls: -1,
       seats: -1,
-      ssoScim: "ROADMAP",
-      customCollectionScopes: true,
-      dedicatedSupport: true,
+      ssoScim: true,
     },
     sort: 50,
   },
@@ -134,12 +186,14 @@ export async function ensurePlans(): Promise<void> {
         name: p.name,
         monthlyPriceMicros: p.monthlyPriceMicros,
         entitlementsJson: JSON.stringify(p.entitlements),
+        supportTier: p.supportTier,
         sort: p.sort,
       },
       update: {
         name: p.name,
         monthlyPriceMicros: p.monthlyPriceMicros,
         entitlementsJson: JSON.stringify(p.entitlements),
+        supportTier: p.supportTier,
         sort: p.sort,
         active: true,
       },
@@ -158,6 +212,7 @@ export async function listActivePlans(): Promise<PlanView[]> {
     monthlyPriceMicros: r.monthlyPriceMicros,
     currency: r.currency,
     enterprise: r.monthlyPriceMicros < 0,
+    supportTier: r.supportTier === "DEDICATED" ? "DEDICATED" : "STANDARD",
     entitlements: JSON.parse(r.entitlementsJson) as Record<string, unknown>,
     sort: r.sort,
   }));

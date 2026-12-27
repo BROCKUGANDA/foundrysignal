@@ -3,6 +3,7 @@
 // membership and session writes go to the real database.
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { createSign, generateKeyPairSync, randomBytes } from "node:crypto";
+import { ensurePlans } from "@/lib/domain/billing/plans";
 
 mock.module("next/headers", () => ({
   cookies: async () => ({ get: (_n: string) => undefined, set: () => {}, delete: () => {} }),
@@ -18,6 +19,7 @@ const KID = "test-key-1";
 const suffix = randomBytes(6).toString("hex");
 const createdUserIds: string[] = [];
 const createdWorkspaceIds: string[] = [];
+let ssoWorkspaceId = "";
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const { privateKey: otherPrivateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -79,29 +81,46 @@ async function runFlow(options: FlowOptions = {}) {
   }) as typeof fetch;
   const result = await sso.completeSso({ code: "code-123", state, ip: "127.0.0.1", fetchImpl });
   if (result.userId) createdUserIds.push(result.userId);
-  if (result.workspaceId) createdWorkspaceIds.push(result.workspaceId);
+  if (result.workspaceId && result.workspaceId !== ssoWorkspaceId) createdWorkspaceIds.push(result.workspaceId);
   return result;
 }
 
-beforeAll(() => {
+async function makeEnterpriseWorkspace(tag: string) {
+  const workspace = await db.workspace.create({ data: { name: `SSO ${tag}`, slug: `sso-${tag}-${suffix}`, kind: "TEAM" } });
+  const plan = await db.plan.findUnique({ where: { code: "ENTERPRISE" } });
+  if (!plan) throw new Error("ENTERPRISE plan missing");
+  await db.subscription.create({
+    data: { workspaceId: workspace.id, planId: plan.id, status: "ACTIVE", provider: "paystack", providerRef: `sso-${tag}-${suffix}` },
+  });
+  return workspace;
+}
+
+beforeAll(async () => {
   process.env.NEXT_PUBLIC_SITE_URL = "http://127.0.0.1:3000";
   process.env.SSO_ISSUER_URL = ISSUER;
   process.env.SSO_CLIENT_ID = CLIENT_ID;
   process.env.SSO_CLIENT_SECRET = CLIENT_SECRET;
   delete process.env.SSO_ALLOWED_DOMAINS;
-  delete process.env.SSO_DEFAULT_WORKSPACE_ID;
+  await ensurePlans();
+  const workspace = await makeEnterpriseWorkspace("default");
+  ssoWorkspaceId = workspace.id;
+  process.env.SSO_DEFAULT_WORKSPACE_ID = ssoWorkspaceId;
+  process.env.SSO_DEFAULT_ROLE = "ANALYST";
 });
 
 afterEach(async () => {
   delete process.env.SSO_ALLOWED_DOMAINS;
-  delete process.env.SSO_DEFAULT_WORKSPACE_ID;
-  delete process.env.SSO_DEFAULT_ROLE;
+  process.env.SSO_DEFAULT_WORKSPACE_ID = ssoWorkspaceId;
+  process.env.SSO_DEFAULT_ROLE = "ANALYST";
   await db.user.deleteMany({ where: { id: { in: createdUserIds.splice(0) } } });
   await db.workspace.deleteMany({ where: { id: { in: createdWorkspaceIds.splice(0) } } });
   await db.oAuthState.deleteMany({});
 });
 
 afterAll(async () => {
+  delete process.env.SSO_DEFAULT_WORKSPACE_ID;
+  delete process.env.SSO_DEFAULT_ROLE;
+  await db.workspace.deleteMany({ where: { id: ssoWorkspaceId } });
   await db.$disconnect();
 });
 
@@ -121,13 +140,13 @@ describe("SSO start", () => {
 });
 
 describe("SSO callback", () => {
-  test("a valid id_token signs in a new user and provisions a personal workspace", async () => {
+  test("a valid id_token signs in a new user into the Enterprise SSO workspace", async () => {
     const result = await runFlow();
     expect(result.isNew).toBe(true);
     expect(result.mfaRequired).toBe(false);
-    expect(result.workspaceId).toBeTruthy();
+    expect(result.workspaceId).toBe(ssoWorkspaceId);
     const membership = await db.membership.findFirst({ where: { userId: result.userId } });
-    expect(membership?.role).toBe("OWNER");
+    expect(membership?.role).toBe("ANALYST");
   });
 
   test("state is single-use", async () => {
@@ -147,7 +166,7 @@ describe("SSO callback", () => {
     }) as typeof fetch;
     const first = await sso.completeSso({ code: "c", state, ip: "127.0.0.1", fetchImpl });
     createdUserIds.push(first.userId);
-    if (first.workspaceId) createdWorkspaceIds.push(first.workspaceId);
+    if (first.workspaceId && first.workspaceId !== ssoWorkspaceId) createdWorkspaceIds.push(first.workspaceId);
     await expect(sso.completeSso({ code: "c", state, ip: "127.0.0.1", fetchImpl })).rejects.toMatchObject({
       message: "This sign-in request was already used.",
     });
@@ -191,7 +210,7 @@ describe("SSO callback", () => {
   });
 
   test("JIT provisioning joins the configured workspace with the configured role", async () => {
-    const workspace = await db.workspace.create({ data: { name: "Acme SSO", slug: `acme-sso-${suffix}`, kind: "TEAM" } });
+    const workspace = await makeEnterpriseWorkspace("acme");
     createdWorkspaceIds.push(workspace.id);
     process.env.SSO_DEFAULT_WORKSPACE_ID = workspace.id;
     process.env.SSO_DEFAULT_ROLE = "VIEWER";
@@ -201,5 +220,13 @@ describe("SSO callback", () => {
       where: { workspaceId_userId: { workspaceId: workspace.id, userId: result.userId } },
     });
     expect(membership?.role).toBe("VIEWER");
+  });
+
+  test("refuses SSO when the configured workspace has no Enterprise entitlement", async () => {
+    const workspace = await db.workspace.create({ data: { name: "No SSO", slug: `no-sso-${suffix}`, kind: "TEAM" } });
+    createdWorkspaceIds.push(workspace.id);
+    process.env.SSO_DEFAULT_WORKSPACE_ID = workspace.id;
+    await expect(runFlow({ email: `no-sso-${suffix}@corp.example` })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await db.user.count({ where: { email: `no-sso-${suffix}@corp.example` } })).toBe(0);
   });
 });

@@ -46,7 +46,7 @@ export const GET = handler(async ({ requestId }) => {
             name: "solana-rpc",
             health: solHealth,
             configured: true,
-            note: `${sol.rpcEndpoint}${sol.indexedProviderConfigured ? "" : " · Helius indexed provider not configured (reads only, public RPC limits)"}`,
+            note: `${new URL(sol.rpcEndpoint).host}${sol.indexedProviderConfigured ? "" : " · Helius indexed provider not configured (reads only, public RPC limits)"}`,
             rateLimit: { limit: solRate.limit, remaining: solRate.remaining, resetAt: solRate.resetAt?.toISOString() ?? null },
             breaker: breakerSnapshot("solana-rpc"),
           },

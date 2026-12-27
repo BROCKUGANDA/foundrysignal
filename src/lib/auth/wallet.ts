@@ -337,6 +337,10 @@ export async function verifyWalletChallenge(input: {
     if (session && session.userId !== existing.userId && challenge.purpose === "LINK") {
       throw new ApiHttpError("FORBIDDEN", "This wallet is linked to another account.", false);
     }
+    const owner = await db.user.findUnique({ where: { id: existing.userId }, select: { status: true } });
+    if (!owner || owner.status !== "ACTIVE") {
+      throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
+    }
     await db.walletAccount.update({ where: { id: existing.id }, data: { lastUsedAt: new Date() } });
     const needsNewSession = !session || session.userId !== existing.userId;
     if (needsNewSession) {

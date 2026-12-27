@@ -90,10 +90,7 @@ export type Capabilities = {
     provider?: string;
     checkoutReady?: boolean;
     webhookReady?: boolean;
-    configuredPlans?: string[];
-    mint?: string;
-    destination?: string | null;
-    plans?: Array<{ code: string; name: string; monthlyPriceMicros: number; currency: string }>;
+    currency?: string;
     reason?: string;
   };
   email: { available: boolean; level: string; requiredEnv: string[] };

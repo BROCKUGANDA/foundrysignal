@@ -104,7 +104,7 @@ export const POST = handler(async ({ req, requestId }) => {
     data: {
       userId: ctx.userId,
       kind: "ORDER_INTENT",
-      status: readiness.executionAllowed ? "INTENT_RECORDED" : "GATED_EXECUTION_DISABLED",
+      status: "INTENT_RECORDED",
       inputMint: quote.inMint,
       outputMint: quote.outMint,
       inAmount: quote.inAmount,

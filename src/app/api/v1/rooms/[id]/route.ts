@@ -66,6 +66,6 @@ export const DELETE = handler(async ({ req, requestId }) => {
   const existing = await db.researchRoom.findUnique({ where: { id } });
   if (!existing) throw new ApiHttpError("NOT_FOUND", "Research room not found.", false);
   await db.researchRoom.update({ where: { id }, data: { archivedAt: new Date() } });
-  await recordAudit({ actorId: ctx.userId, action: "ROOM_ARCHIVED", targetType: "ResearchRoom", targetId: id, summary: `Research room "${existing.name}" archived` });
+  await recordAudit({ actorId: ctx.userId, workspaceId: ctx.workspaceId, action: "ROOM_ARCHIVED", targetType: "ResearchRoom", targetId: id, summary: `Research room "${existing.name}" archived` });
   return { payload: ok({ id, archived: true }, requestId) };
 });

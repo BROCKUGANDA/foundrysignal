@@ -63,7 +63,7 @@ describe("Explorer fallback (no subscription)", () => {
     const ent = await getEntitlements(ws.id);
     expect(planLimit(ent, "researchRunsPerMonth")).toBe(2); // trial allowance
     expect(planLimit(ent, "watchlists")).toBe(1);
-    expect(planLimit(ent, "savedVentures")).toBe(10);
+    expect(planLimit(ent, "ventureRegistrations")).toBe(10);
     expect(ent.reportExport).toBe(false);
   });
 

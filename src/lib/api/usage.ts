@@ -2,14 +2,18 @@
 //
 // Aggregates the metered ApiUsage rows of a workspace's keys over a bounded
 // window. Read-only, tenant-scoped: the workspace is supplied by the
-// authenticated context, never by the caller.
+// authenticated context, never by the caller. The quota is resolved live from
+// the workspace plan and aggregated across all keys.
 
 import { db } from "@/lib/db";
+import { getEntitlements, planLimit } from "@/lib/domain/billing/entitlements";
 
 export interface ApiUsageReport {
   windowDays: number;
   since: string;
   totalCalls: number;
+  limit: number;
+  remaining: number | null;
   keys: Array<{
     keyId: string;
     name: string;
@@ -31,11 +35,14 @@ export async function getApiUsageReport(workspaceId: string, days = 30): Promise
   const windowDays = Math.min(Math.max(Math.trunc(days) || 30, 1), 90);
   const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
 
-  const keys = await db.apiKey.findMany({
-    where: { workspaceId },
-    select: { id: true, name: true, prefix: true },
-    orderBy: { createdAt: "asc" },
-  });
+  const [keys, entitlements] = await Promise.all([
+    db.apiKey.findMany({
+      where: { workspaceId },
+      select: { id: true, name: true, prefix: true },
+      orderBy: { createdAt: "asc" },
+    }),
+    getEntitlements(workspaceId),
+  ]);
   const rows = keys.length
     ? await db.apiUsage.findMany({
         where: { apiKeyId: { in: keys.map((k) => k.id) }, createdAt: { gte: since } },
@@ -54,10 +61,13 @@ export async function getApiUsageReport(workspaceId: string, days = 30): Promise
     bucket.endpoints.set(row.endpoint, (bucket.endpoints.get(row.endpoint) ?? 0) + 1);
   }
 
+  const limit = planLimit(entitlements, "apiMonthlyCalls");
   return {
     windowDays,
     since: since.toISOString(),
     totalCalls: rows.length,
+    limit,
+    remaining: limit === -1 ? null : Math.max(limit - rows.length, 0),
     keys: keys.map((key) => {
       const bucket = perKey.get(key.id)!;
       return {

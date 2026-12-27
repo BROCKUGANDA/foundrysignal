@@ -3,12 +3,13 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { getVentureEvidence } from "@/lib/domain/ventures/service";
-import { enqueue } from "@/lib/jobs/queue";
+import { collectionPriorityForWorkspace, enqueue } from "@/lib/jobs/queue";
 import { isValidSolanaAddress } from "@/lib/providers/solana";
 import { slugifyFounder } from "@/lib/domain/shared/slug";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
+import { assertVentureVisible } from "@/lib/domain/ventures/access";
 import { z } from "zod";
 
 const AttachFounderSchema = z.object({
@@ -21,12 +22,13 @@ const AttachFounderSchema = z.object({
 });
 
 export const GET = handler(async ({ req, requestId }) => {
-  await requireAuth();
+  const ctx = await requireAuth();
   const parts = req.nextUrl.pathname.split("/"); // /api/v1/ventures/{slug}/{sub}
   const slug = parts[4];
   const sub = parts[5];
   const venture = await db.venture.findUnique({ where: { slug } });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  await assertVentureVisible(ctx, venture);
 
   if (sub === "evidence") {
     const rows = await getVentureEvidence(venture.id);
@@ -54,7 +56,6 @@ export const GET = handler(async ({ req, requestId }) => {
 
   if (sub === "watchlists") {
     // Return workspace watchlists containing this venture
-    const ctx = await requireAuth();
     const items = await db.watchlistItem.findMany({
       where: { ventureId: venture.id, watchlist: { workspaceId: ctx.workspaceId } },
       include: { watchlist: true },
@@ -81,6 +82,8 @@ export const POST = handler(async ({ req, requestId }) => {
   const sub = parts[5];
   const venture = await db.venture.findUnique({ where: { slug } });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  await assertVentureVisible(ctx, venture);
+  const collectionPriority = await collectionPriorityForWorkspace(ctx.workspaceId);
   const body = await req.json().catch(() => ({}));
 
   if (sub === "founders") {
@@ -151,15 +154,20 @@ export const POST = handler(async ({ req, requestId }) => {
     if (!isValidSolanaAddress(parsed.mint)) {
       throw new ApiHttpError("BAD_REQUEST", "Not a valid Solana address.", false);
     }
+    const existingMint = await db.tokenAsset.findUnique({ where: { mint: parsed.mint }, select: { ventureId: true } });
+    if (existingMint && existingMint.ventureId !== venture.id) {
+      throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
+    }
     const tokenAsset = await db.tokenAsset.upsert({
       where: { mint: parsed.mint },
       create: { ventureId: venture.id, mint: parsed.mint, association: "CLAIMED" },
-      update: { ventureId: venture.id },
+      update: {},
     });
     const jobs: string[] = [];
     jobs.push(
       await enqueue({
         kind: "collect_solana_mint",
+        priority: collectionPriority,
         idempotencyKey: `collect_sol_mint:${venture.id}:${parsed.mint}:${Date.now()}`,
         payload: { ventureId: venture.id, mint: parsed.mint },
       })
@@ -167,6 +175,7 @@ export const POST = handler(async ({ req, requestId }) => {
     jobs.push(
       await enqueue({
         kind: "collect_market_snapshot",
+        priority: collectionPriority,
         idempotencyKey: `market_snap:${venture.id}:${parsed.mint}:${Date.now()}`,
         payload: { ventureId: venture.id, mint: parsed.mint },
       })
@@ -183,6 +192,7 @@ export const POST = handler(async ({ req, requestId }) => {
       jobs.push(
         await enqueue({
           kind: "collect_website",
+          priority: collectionPriority,
           idempotencyKey: `collect_website:${venture.id}:${Date.now()}`,
           payload: { ventureId: venture.id, url: venture.website },
         })
@@ -193,6 +203,7 @@ export const POST = handler(async ({ req, requestId }) => {
       jobs.push(
         await enqueue({
           kind: "collect_github_repo",
+          priority: collectionPriority,
           idempotencyKey: `collect_gh_repo:${venture.id}:${r.owner}/${r.name}:${Date.now()}`,
           payload: { ventureId: venture.id, owner: r.owner, repo: r.name },
         })
@@ -203,6 +214,7 @@ export const POST = handler(async ({ req, requestId }) => {
       jobs.push(
         await enqueue({
           kind: "collect_solana_mint",
+        priority: collectionPriority,
           idempotencyKey: `collect_sol_mint:${venture.id}:${t.mint}:${Date.now()}`,
           payload: { ventureId: venture.id, mint: t.mint },
         })
@@ -210,6 +222,7 @@ export const POST = handler(async ({ req, requestId }) => {
       jobs.push(
         await enqueue({
           kind: "collect_market_snapshot",
+        priority: collectionPriority,
           idempotencyKey: `market_snap:${venture.id}:${t.mint}:${Date.now()}`,
           payload: { ventureId: venture.id, mint: t.mint },
         })
@@ -237,6 +250,7 @@ export const DELETE = handler(async ({ req, requestId }) => {
     requireWorkspaceRole(ctx, "ANALYST");
     const venture = await db.venture.findUnique({ where: { slug } });
     if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+    await assertVentureVisible(ctx, venture);
     const body = await req.json().catch(() => ({}));
     const watchlistId = String((body as Record<string, unknown>).watchlistId ?? "");
     // Tenant guard: the watchlist MUST belong to the caller's workspace —

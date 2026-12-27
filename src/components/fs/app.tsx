@@ -233,9 +233,12 @@ function FoundrySignalRouter() {
     (next: AccountState) => {
       setAccount(next);
       qc.invalidateQueries();
-      navigate("dashboard");
+      // Keep a deep link that sent the visitor through auth (for example
+      // /settings?checkout=TEAM or a shared research run); /auth itself lands
+      // on the workspace dashboard.
+      if (!match || match.section === "auth") navigate("dashboard");
     },
-    [qc, navigate],
+    [qc, navigate, match],
   );
 
   const onLogout = React.useCallback(async () => {
@@ -249,7 +252,8 @@ function FoundrySignalRouter() {
     await api.post("/api/v1/auth/logout").catch(() => undefined);
     setAccount(null);
     qc.clear();
-    navigate("home");
+    if (typeof window !== "undefined") window.location.assign("/");
+    else navigate("home");
   }, [qc, navigate, isDemo, exitDemo]);
 
   const onDemoLogin = React.useCallback(
@@ -278,7 +282,7 @@ function FoundrySignalRouter() {
       )}
       {match.section === "discover" && <DiscoverView account={activeAccount} />}
       {match.section === "dossier" && match.params.slug ? (
-        <DossierView slug={match.params.slug} />
+        <DossierView slug={match.params.slug} account={activeAccount} tab={match.params.tab} />
       ) : null}
       {match.section === "research" ? (
         <ResearchView
@@ -301,6 +305,12 @@ function FoundrySignalRouter() {
   // Unknown URL → branded 404, ahead of the session gate so a mistyped link
   // never demands a login.
   if (!match) return <NotFoundBridge pathname={pathname ?? "/"} />;
+
+  // Simulations are a demo-only surface; real accounts go to the demo entry.
+  if (match.section === "simulations" && !isDemo) {
+    if (typeof window !== "undefined") window.location.assign("/demo");
+    return <BootSplash label="Opening the demo" />;
+  }
 
   // The design-system playground is a public surface (like marketing and the
   // 404): it renders no user data, so there is nothing to authorize.

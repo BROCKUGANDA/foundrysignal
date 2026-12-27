@@ -30,6 +30,7 @@ import {
   FAQS,
 } from "@/lib/seo";
 import { listActivePlans } from "@/lib/domain/billing/plans";
+import { planFeatureBullets } from "@/lib/domain/billing/plan-copy";
 
 export type MarketingSection =
   | "home" | "product" | "methodology" | "evidence-explainer" | "ecosystem" | "api"
@@ -205,7 +206,7 @@ const DOC_BLOCKS: Record<string, DocBlock[]> = {
     { h: "Research data", p: "Ventures you register, watchlists, saved searches, notes, research runs and reports belong to your workspace and are never retrieved for another tenant. Deletion of your account soft-deletes the account and revokes sessions; workspace objects follow the documented retention policy." },
     { h: "Public founder data", p: "Founder profiles contain only publicly attributable information with source links. We do not expose private contact data, and we never equate an account to a person without evidence-backed attribution." },
     { h: "Logs", p: "Structured logs exclude access tokens, private keys, wallet secrets and sensitive personal notes. Provider rate-limit and health telemetry contains no user content." },
-    { h: "Payment data", p: "Payment is onchain in USDC on Solana. What we store is the checkout intent — plan, exact amount, the operator's destination wallet, the memo that binds the transfer to that one intent — and, once confirmed, the transaction signature and the resulting subscription period. We do not store a separate payer-wallet field and never ask for card details. Solana transactions are public, so a payment signature can be linked to the paying address by anyone who looks it up, including us." },
+    { h: "Payment data", p: "Payment is processed by Paystack. What we store is the checkout session (plan, amount, reference, status), the Paystack customer and subscription references, the transaction reference and the resulting subscription period. We do not store card numbers, CVV codes or bank credentials; Paystack handles card and bank details. Paystack's own privacy and security terms govern the payment data it processes." },
     { h: "No third-party analytics or tracking", p: "This deployment loads no analytics, advertising or social tracking scripts and sets no tracking cookies. The only cookies are the session cookie described above and the fs-theme preference cookie; CSRF protection uses SameSite cookies plus origin verification and server-side session tokens, not an additional tracking cookie." },
     { h: "Retention and deletion", p: `Account and workspace records are retained while the workspace exists. Deleting your account soft-deletes it immediately and revokes all sessions; that action does not by itself erase your workspace research objects, and immutable evidence snapshots and audit records are kept as the audit trail behind published findings. Anything not already removed is handled under the documented retention policy. To have specific personal data erased — including after deleting your account — write to ${SUPPORT_EMAIL}.` },
     { h: "Your requests and this page's siblings", p: `To access, correct or delete your data, or to ask a question about this policy, write to ${SUPPORT_EMAIL}. Related documents: the Terms of Service (/terms) govern the service, the Security page (/security) describes the controls in place, and the Security disclosure page (/security-disclosure) is where to report a vulnerability.` },
@@ -220,13 +221,13 @@ const DOC_BLOCKS: Record<string, DocBlock[]> = {
   "legal-terms": [
     { h: "Scope of these terms", p: "These Terms of Service govern access to and use of FoundrySignal at foundrysignal.aiazimara.com. By creating an account or using the service you agree to these terms. FoundrySignal is a research and information service for early-stage Solana ventures: it aggregates public data into evidence-graded dossiers. It is not investment, legal, accounting or tax advice, not a broker-dealer, exchange, custodian or launchpad, and nothing on the platform is a recommendation to buy or sell any asset. Trading execution is deliberately disabled." },
     { h: "Accounts and lawful use", p: "You must be able to form a binding contract and provide accurate registration information. Keep your credentials confidential — you are responsible for all activity under your account. Use the service only for your own internal research, in compliance with applicable law, including the sanctions and export-control laws that apply to you. You may not create false identities, impersonate other persons or entities, or misrepresent FoundrySignal output as audited fact or investment advice." },
-    { h: "Price and plan data", p: "The published self-serve plans are Explorer (free), Researcher ($39 per 30-day period), Professional ($99 per 30-day period) and Team ($299 per 30-day period), with Enterprise quoted by written agreement. Amounts are charged in USDC, whose base units are treated 1:1 with US dollars by this platform; they are configuration data read from the plan catalog, so the checkout screen is authoritative at the moment you pay." },
-    { h: "How payment works", p: "Checkout is onchain and self-custodied. At checkout the platform creates a payment intent and shows you three things: the destination wallet, the exact USDC amount for your plan, and a memo that binds the transfer to that one intent. You send that exact amount of USDC on Solana from a wallet you control, including the memo. Nothing is granted until our server reads the chain, finds a transfer to the destination whose memo matches and whose amount is at least the plan price, and confirms the token movement. Entitlement is then recorded once, idempotently, and runs for 30 days from confirmation. Payment intents expire after 30 minutes; if you send after that, verification reports the intent as expired and no entitlement is granted. Fees charged by your wallet, the Solana network or any intermediary are yours." },
-    { h: "No automatic renewal", p: "Nothing on this platform auto-bills, auto-debits or re-charges you. There is no stored payment method to charge and no recurring mandate. When a 30-day period ends, the paid entitlement simply expires and your workspace returns to the free Explorer plan; the platform will never take a further payment without you starting a new checkout and sending a new transfer yourself. As a courtesy the platform may email workspace owners a renewal reminder in the final week of a paid period — the reminder is informational only and starts no payment." },
-    { h: "Cancelling future periods", p: "Because no payment auto-renews, cancelling a future period requires no action and no notice: there is nothing to stop. If you do not create a new checkout intent, no further amount is due or taken. You may also stop using the paid plan at any time and your access continues until the period you already paid for ends." },
+    { h: "Price and plan data", p: "The published self-serve plans are Explorer (free), Researcher ($39 per month), Professional ($99 per month) and Team ($299 per month), with Enterprise quoted by written agreement. Amounts are charged in US dollars through Paystack; they are configuration data read from the plan catalog, so the checkout screen is authoritative at the moment you pay." },
+    { h: "How payment works", p: "Checkout is hosted by Paystack. At checkout the platform creates a checkout session and redirects you to Paystack's payment page to pay in US dollars by the methods Paystack supports for your account. Nothing is granted until our server verifies the Paystack transaction (or receives a signature-verified Paystack webhook) and confirms the amount, currency and workspace. Entitlement is then recorded once, idempotently, and runs for the billing period shown at checkout. A failed or abandoned payment grants no entitlement." },
+    { h: "Automatic renewal", p: "Paid subscriptions renew automatically each billing period through Paystack until cancelled. By starting a paid subscription you authorise Paystack to charge the payment method you provided on each renewal date. The platform does not store your card details. If a renewal payment fails, the subscription becomes past due and the workspace returns to the Explorer plan until payment succeeds; Paystack may retry the charge under its own rules." },
+    { h: "Cancelling future periods", p: "You can cancel a paid subscription from Settings → Billing → Manage subscription, which opens Paystack's hosted subscription management page. Cancellation takes effect at the end of the period you have already paid for: access continues until that period ends and no further renewal is charged. You may also update your payment method on the same Paystack management page." },
     { h: "Price changes", p: "Prices and plan entitlements may change. A change never affects a period you have already paid for; it applies only to a checkout you start after the new price is published. The plan catalog is configuration data, and the price shown at checkout governs that payment." },
-    { h: "Taxes", p: "Prices are stated in US dollars and paid in USDC. You are responsible for any taxes, duties, levies or withholdings that apply to your purchase or use of the service in your jurisdiction. The operator does not collect, withhold or remit tax on your behalf, and no tax invoice is issued by the platform today; ask at support@foundrysignal.aiazimara.com if you need a transaction record for accounting." },
-    { h: "Refunds", p: "No self-service refund process exists. What actually happens today: paid fees are non-refundable by default, and a refund is granted only by the operator's discretion. To ask, email support@foundrysignal.aiazimara.com with your account email and the Solana transaction signature within 14 days of the payment. If the operator approves, the same USDC amount is sent back onchain to the wallet address that made the payment, and the corresponding entitlement may be ended. Because the transfer is irreversible once sent, a refund cannot be reversed again." },
+    { h: "Taxes", p: "Prices are stated in US dollars and paid through Paystack. You are responsible for any taxes, duties, levies or withholdings that apply to your purchase or use of the service in your jurisdiction. The operator does not collect, withhold or remit tax on your behalf; ask at support@foundrysignal.aiazimara.com if you need a payment record for accounting." },
+    { h: "Refunds", p: "Paid fees are non-refundable by default, and a refund is granted only by the operator's discretion. To ask, email support@foundrysignal.aiazimara.com with your account email and the Paystack transaction reference within 14 days of the payment. If the operator approves, the refund is processed through Paystack to the original payment method; the corresponding entitlement may be ended. Payment-processor timelines apply." },
     { h: "Terminating your account", p: "You can terminate at any time from Settings → Danger zone → Delete account. That soft-deletes your account, revokes all sessions immediately and starts workspace data cleanup under the retention policy described on /privacy. For data-deletion requests, or if you cannot reach the setting, email support@foundrysignal.aiazimara.com. Deleting your account does not refund a period already paid." },
     { h: "Availability", p: "The self-serve plans carry no uptime, latency or support-response SLA. The service is provided on a best-effort basis; collection depends on third-party providers that may be slow, rate-limited or unavailable, and maintenance, provider failures or security events may interrupt access. Any uptime commitment would have to be agreed in writing for an Enterprise order and is not offered by these terms." },
     { h: "Classifications are never for sale", p: "Paid plans buy research capability — dossier access, research runs, export and API metering. They never buy evidence verification states, rankings, editorial coverage or placement. Verification status is computed by a deterministic engine from collected evidence, and no plan, payment or commercial relationship can change it." },
@@ -295,12 +296,12 @@ const CONTACT_CHANNELS: Array<[string, string]> = [
 
 // â”€â”€â”€ Pricing (server-rendered from the real catalog) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-const PLAN_COPY: Record<string, { note: string; features: string[] }> = {
-  EXPLORER: { note: "Get oriented in the ecosystem.", features: ["Discovery directory", "Public dossiers", "Saved ventures (limited)", "Community evidence view"] },
-  RESEARCHER: { note: "For independent analysts.", features: ["Full dossier access", "AI research runs (metered)", "Watchlists & alerts", "Report export"] },
-  PROFESSIONAL: { note: "For active diligence.", features: ["Everything in Researcher", "Comparative research", "Saved searches", "Priority collection queue"] },
-  TEAM: { note: "For research groups.", features: ["Research rooms (shared workspaces)", "Analyst roles & permissions", "API access (metered)", "Audit exports"] },
-  ENTERPRISE: { note: "For institutions.", features: ["Research API at scale", "SSO / SCIM roadmap", "Custom collection scopes", "Dedicated support"] },
+const PLAN_COPY: Record<string, { note: string }> = {
+  EXPLORER: { note: "Get oriented in the ecosystem." },
+  RESEARCHER: { note: "For independent analysts." },
+  PROFESSIONAL: { note: "For active diligence." },
+  TEAM: { note: "For research groups." },
+  ENTERPRISE: { note: "For institutions." },
 };
 
 function formatPlanPrice(p: { monthlyPriceMicros: number; enterprise: boolean }): string {
@@ -378,7 +379,8 @@ async function PricingSSR() {
 
       <ul className="mt-8 grid gap-4 md:grid-cols-3 xl:grid-cols-5">
         {(plans ?? []).map((plan, index) => {
-          const copy = PLAN_COPY[plan.code] ?? { note: "", features: [] };
+          const copy = PLAN_COPY[plan.code] ?? { note: "" };
+          const features = planFeatureBullets(plan);
           const featured = index === featuredIndex;
           return (
             <li key={plan.code}>
@@ -400,7 +402,7 @@ async function PricingSSR() {
                 </div>
                 <p className="mt-1 text-2xs leading-snug text-ink-muted">{copy.note}</p>
                 <ul className="mt-4 flex flex-1 flex-col gap-2">
-                  {copy.features.map((feature) => (
+                  {features.map((feature) => (
                     <li key={feature} className="flex items-start gap-2 text-xs text-ink-secondary">
                       <span
                         aria-hidden="true"
@@ -416,7 +418,7 @@ async function PricingSSR() {
                   size="sm"
                   className="mt-4 w-full"
                 >
-                  <Link href={plan.enterprise ? "/contact" : `/settings?checkout=${plan.code}`}>
+                  <Link href={plan.enterprise ? "/contact" : plan.code === "EXPLORER" ? "/auth?mode=register" : `/settings?checkout=${plan.code}`}>
                     {plan.enterprise ? "Contact us" : `Start with ${plan.name}`}
                   </Link>
                 </Button>
@@ -427,10 +429,10 @@ async function PricingSSR() {
       </ul>
 
       <p className="mt-6 text-2xs leading-relaxed text-ink-faint">
-        Checkout availability depends on billing-provider configuration; it surfaces a
-        configuration-required state rather than simulating payments. Paid research services, issuer
-        services and trading features additionally require independent legal review gates before
-        activation.
+        Checkout is hosted by Paystack and availability depends on deployment configuration; it
+        surfaces a configuration-required state rather than simulating payments. Paid research
+        services, issuer services and trading features additionally require independent legal
+        review gates before activation.
       </p>
     </section>
     </>

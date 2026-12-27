@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { z } from "zod";
+import { assertVentureVisible } from "@/lib/domain/ventures/access";
 
 /**
  * Issuer portal (spec 5R): a founder applies to represent a venture.
@@ -69,8 +70,9 @@ export const GET = handler(async ({ requestId }) => {
 export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   const parsed = ApplySchema.parse(await req.json().catch(() => ({})));
-  const venture = await db.venture.findUnique({ where: { id: parsed.ventureId }, select: { id: true, name: true } });
+  const venture = await db.venture.findUnique({ where: { id: parsed.ventureId }, select: { id: true, name: true, visibility: true, workspaceId: true } });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  await assertVentureVisible(ctx, venture);
 
   const existing = await db.issuerApplication.findUnique({
     where: { ventureId_userId: { ventureId: venture.id, userId: ctx.userId } },

@@ -4,6 +4,8 @@ import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { WORKSPACE_ROLE_VALUES } from "@/lib/domain/workspaces/invitations";
+import { requireEntitlement } from "@/lib/domain/billing/entitlements";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 
 const PatchSchema = z.object({
   role: z.enum(WORKSPACE_ROLE_VALUES),
@@ -29,6 +31,7 @@ export const PATCH = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("FORBIDDEN", "Resource belongs to a different workspace.", false);
   }
   requireWorkspaceRole(ctx, "ADMIN");
+  await requireEntitlement(ctx, "rolePermissions", "Team roles and invitations require the Team plan.");
 
   const parsed = PatchSchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
@@ -36,36 +39,37 @@ export const PATCH = handler(async ({ req, requestId }) => {
   }
   const next = parsed.data.role;
 
-  const membership = await db.membership.findUnique({ where: { id: memberId } });
-  if (!membership || membership.workspaceId !== workspaceId) {
-    throw new ApiHttpError("NOT_FOUND", "Membership not found.", false);
-  }
-
-  if (ctx.workspaceRole === "ADMIN") {
-    if (membership.role !== "ANALYST" && membership.role !== "VIEWER") {
-      throw new ApiHttpError("FORBIDDEN", "ADMIN can only manage ANALYST/VIEWER memberships.", false);
+  const { updated, previousRole } = await withWorkspaceLock(workspaceId, async (tx) => {
+    const membership = await tx.membership.findUnique({ where: { id: memberId } });
+    if (!membership || membership.workspaceId !== workspaceId) {
+      throw new ApiHttpError("NOT_FOUND", "Membership not found.", false);
     }
-    if (next !== "ANALYST" && next !== "VIEWER") {
-      throw new ApiHttpError("FORBIDDEN", "ADMIN can only assign the ANALYST or VIEWER role.", false);
+    if (ctx.workspaceRole === "ADMIN") {
+      if (membership.role !== "ANALYST" && membership.role !== "VIEWER") {
+        throw new ApiHttpError("FORBIDDEN", "ADMIN can only manage ANALYST/VIEWER memberships.", false);
+      }
+      if (next !== "ANALYST" && next !== "VIEWER") {
+        throw new ApiHttpError("FORBIDDEN", "ADMIN can only assign the ANALYST or VIEWER role.", false);
+      }
     }
-  }
-
-  if (membership.role === "OWNER" && next !== "OWNER") {
-    const owners = await db.membership.count({ where: { workspaceId, role: "OWNER" } });
-    if (owners <= 1) {
-      throw new ApiHttpError("CONFLICT", "Refusing to demote the last OWNER of this workspace.", false);
+    if (membership.role === "OWNER" && next !== "OWNER") {
+      const owners = await tx.membership.count({ where: { workspaceId, role: "OWNER" } });
+      if (owners <= 1) {
+        throw new ApiHttpError("CONFLICT", "Refusing to demote the last OWNER of this workspace.", false);
+      }
     }
-  }
-
-  const updated = await db.membership.update({ where: { id: membership.id }, data: { role: next } });
+    const row = await tx.membership.update({ where: { id: membership.id }, data: { role: next } });
+    return { updated: row, previousRole: membership.role };
+  });
 
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId,
     action: "WORKSPACE_MEMBERSHIP_ROLE",
     targetType: "MEMBERSHIP",
-    targetId: membership.id,
-    summary: `Membership role changed ${membership.role} → ${next}`,
-    metadata: { workspaceId, userId: membership.userId, from: membership.role, to: next },
+    targetId: updated.id,
+    summary: `Membership role changed ${previousRole} → ${next}`,
+    metadata: { workspaceId, userId: updated.userId, from: previousRole, to: next },
   });
 
   return { payload: ok({ id: updated.id, userId: updated.userId, workspaceId: updated.workspaceId, role: updated.role }, requestId) };

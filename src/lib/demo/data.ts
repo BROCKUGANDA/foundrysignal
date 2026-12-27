@@ -7,27 +7,42 @@
 export type DemoWatchlist = {
   id: string;
   name: string;
-  items: Array<{ ventureId: string; name: string; slug: string }>;
+  items: Array<{ ventureId: string; name: string; slug: string; category: string; note: string | null; addedAt: string }>;
+};
+
+export type DemoReport = {
+  id: string;
+  title: string;
+  validationStatus: string;
+  validationIssues: string[];
+  sections: Array<{ id: string; heading: string; body: string }>;
+  citations: Record<string, { evidenceId: string; provider: string; collectedAt: string }>;
 };
 
 export type DemoRun = {
   id: string;
   question: string;
   status: string;
-  venture: { name: string; slug: string };
-  report: { title: string; validationStatus: string } | null;
+  failureReason: string | null;
   createdAt: string;
+  finishedAt: string | null;
+  venture: { id: string; name: string; slug: string };
+  report: DemoReport | null;
 };
 
 export type DemoIntent = {
   id: string;
-  side: "BUY" | "SELL";
-  inputMint: string;
-  outputMint: string;
-  amount: number;
+  kind: string;
   status: string;
+  inputMint: string | null;
+  outputMint: string | null;
+  inAmount: string | null;
+  outAmount: string | null;
+  slippageBps: number | null;
+  priceImpactPct: number | null;
+  quoteExpiresAt: string | null;
+  failureReason: string | null;
   createdAt: string;
-  note: string;
 };
 
 export type DemoTrade = {
@@ -50,10 +65,45 @@ export type DemoSession = {
   steps: string[];
 };
 
+export type DemoAlert = {
+  id: string;
+  kind: string;
+  active: boolean;
+  venture: { name: string; slug: string };
+  lastEvaluatedAt: string | null;
+  events: Array<{ id: string; summary: string; createdAt: string; readAt: string | null }>;
+};
+
+export type DemoAlertEvent = {
+  id: string;
+  kind: string;
+  venture: { name: string; slug: string };
+  summary: string;
+  createdAt: string;
+  read: boolean;
+};
+
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 
-export const demoVentures = [
+export type DemoVenture = {
+  id: string;
+  slug: string;
+  name: string;
+  tagline: string;
+  category: string;
+  ecosystem: string;
+  status: string;
+  website: string | null;
+  repoCount: number;
+  tokenCount: number;
+  evidenceCount: number;
+  claimCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const demoVentures: DemoVenture[] = [
   {
     id: "demo-v-helio",
     slug: "helio-grid",
@@ -109,22 +159,22 @@ export const demoWatchlists: DemoWatchlist[] = [
     id: "demo-wl-energy",
     name: "Energy & infrastructure",
     items: [
-      { ventureId: "demo-v-helio", name: "Helio Grid", slug: "helio-grid" },
-      { ventureId: "demo-v-ledger", name: "Ledger Loom", slug: "ledger-loom" },
+      { ventureId: "demo-v-helio", name: "Helio Grid", slug: "helio-grid", category: "RWA", note: null, addedAt: ago(600) },
+      { ventureId: "demo-v-ledger", name: "Ledger Loom", slug: "ledger-loom", category: "DEVTOOLS", note: null, addedAt: ago(590) },
     ],
   },
   {
     id: "demo-wl-payments",
     name: "Payments watch",
-    items: [{ ventureId: "demo-v-aurora", name: "Aurora Pay", slug: "aurora-pay" }],
+    items: [{ ventureId: "demo-v-aurora", name: "Aurora Pay", slug: "aurora-pay", category: "PAYMENTS", note: null, addedAt: ago(580) }],
   },
 ];
 
-const demoReport = (id: string, title: string, validationStatus: string) => ({
+const demoReport = (id: string, title: string, validationStatus: string): DemoReport => ({
   id,
   title,
   validationStatus,
-  validationIssues: [] as string[],
+  validationIssues: [],
   sections: [
     {
       id: `${id}-summary`,
@@ -138,8 +188,8 @@ const demoReport = (id: string, title: string, validationStatus: string) => ({
     },
   ],
   citations: {
-    "c1": { evidenceId: "demo-evidence-1", provider: "EXAMPLE", collectedAt: ago(60) },
-  } as Record<string, { evidenceId: string; provider: string; collectedAt: string }>,
+    c1: { evidenceId: "demo-evidence-1", provider: "EXAMPLE", collectedAt: ago(60) },
+  },
 });
 
 export const demoRuns: DemoRun[] = [
@@ -147,30 +197,38 @@ export const demoRuns: DemoRun[] = [
     id: "demo-run-1",
     question: "Is Helio Grid's deployment coverage independently corroborated?",
     status: "COMPLETED",
-    venture: { name: "Helio Grid", slug: "helio-grid" },
-    report: demoReport("demo-report-1", "Helio Grid — evidence review", "INDEPENDENTLY_CORROBORATED"),
+    failureReason: null,
     createdAt: ago(45),
+    finishedAt: ago(44),
+    venture: { id: "demo-v-helio", name: "Helio Grid", slug: "helio-grid" },
+    report: demoReport("demo-report-1", "Helio Grid — evidence review", "INDEPENDENTLY_CORROBORATED"),
   },
   {
     id: "demo-run-2",
     question: "Compare Aurora Pay settlement claims with repository activity.",
     status: "COMPLETED",
-    venture: { name: "Aurora Pay", slug: "aurora-pay" },
-    report: demoReport("demo-report-2", "Aurora Pay — claim check", "SOURCE_CONFIRMED"),
+    failureReason: null,
     createdAt: ago(180),
+    finishedAt: ago(179),
+    venture: { id: "demo-v-aurora", name: "Aurora Pay", slug: "aurora-pay" },
+    report: demoReport("demo-report-2", "Aurora Pay — claim check", "SOURCE_CONFIRMED"),
   },
 ];
 
 export const demoIntents: DemoIntent[] = [
   {
     id: "demo-intent-1",
-    side: "BUY",
-    inputMint: "USDC",
-    outputMint: "HELIO",
-    amount: 250,
-    status: "SIMULATED",
+    kind: "ORDER_INTENT",
+    status: "INTENT_RECORDED",
+    inputMint: "So11111111111111111111111111111111111111112",
+    outputMint: "demo-mint-helio",
+    inAmount: "100000000",
+    outAmount: "238000",
+    slippageBps: 50,
+    priceImpactPct: 0.004,
+    quoteExpiresAt: ago(-5),
+    failureReason: null,
     createdAt: ago(30),
-    note: "Demo intent — never signed or broadcast.",
   },
 ];
 
@@ -199,26 +257,100 @@ export const demoSessions: DemoSession[] = [
   },
 ];
 
-export const demoAlerts = [
-  { id: "demo-alert-1", ventureId: "demo-v-helio", kind: "EVIDENCE_DELTA", active: true, label: "Helio Grid — new evidence" },
-  { id: "demo-alert-2", ventureId: "demo-v-aurora", kind: "CLAIM_STATUS", active: true, label: "Aurora Pay — claim status changed" },
+export const demoAlerts: DemoAlert[] = [
+  {
+    id: "demo-alert-1",
+    kind: "EVIDENCE_CONTRADICTED",
+    active: true,
+    venture: { name: "Helio Grid", slug: "helio-grid" },
+    lastEvaluatedAt: ago(12),
+    events: [{ id: "demo-event-1", summary: "Helio Grid — new evidence snapshot", createdAt: ago(12), readAt: null }],
+  },
+  {
+    id: "demo-alert-2",
+    kind: "MARKET_MOVE",
+    active: true,
+    venture: { name: "Aurora Pay", slug: "aurora-pay" },
+    lastEvaluatedAt: ago(180),
+    events: [],
+  },
 ];
 
-export const demoAlertEvents = [
-  { id: "demo-event-1", read: false, label: "Helio Grid — new evidence", createdAt: ago(12) },
-  { id: "demo-event-2", read: true, label: "Aurora Pay — claim status changed", createdAt: ago(180) },
+export const demoAlertEvents: DemoAlertEvent[] = [
+  {
+    id: "demo-event-1",
+    kind: "EVIDENCE_CONTRADICTED",
+    venture: { name: "Helio Grid", slug: "helio-grid" },
+    summary: "Helio Grid — new evidence snapshot",
+    createdAt: ago(12),
+    read: false,
+  },
+  {
+    id: "demo-event-2",
+    kind: "MARKET_MOVE",
+    venture: { name: "Aurora Pay", slug: "aurora-pay" },
+    summary: "Aurora Pay — price move exceeded threshold",
+    createdAt: ago(180),
+    read: true,
+  },
 ];
 
 export const demoMarketAssets = [
-  { id: "demo-m-helio", name: "Helio Grid", symbol: "HELIO", mint: "demo-mint-helio", priceUsd: 0.42, change24h: 4.8, volume24h: 182000 },
-  { id: "demo-m-aur", name: "Aurora Pay", symbol: "AUR", mint: "demo-mint-aur", priceUsd: 0.18, change24h: -1.3, volume24h: 96000 },
-  { id: "demo-m-ll", name: "Ledger Loom", symbol: "LL", mint: "demo-mint-ll", priceUsd: 1.05, change24h: 2.1, volume24h: 245000 },
+  {
+    mint: "demo-mint-helio",
+    symbol: "HELIO",
+    name: "Helio Grid",
+    venture: { name: "Helio Grid", slug: "helio-grid" },
+    association: "ISSUER_CLAIMED",
+    decimals: 6,
+    supply: "1000000000000",
+    latestSnapshot: { priceUsd: 0.42, liquidityUsd: 182000, asOf: ago(30), provider: "DEMO" },
+    live: { priceUsd: 0.42, liquidityUsd: 182000, asOf: ago(2) },
+  },
+  {
+    mint: "demo-mint-aur",
+    symbol: "AUR",
+    name: "Aurora Pay",
+    venture: { name: "Aurora Pay", slug: "aurora-pay" },
+    association: "ISSUER_CLAIMED",
+    decimals: 6,
+    supply: "500000000000",
+    latestSnapshot: { priceUsd: 0.18, liquidityUsd: 96000, asOf: ago(30), provider: "DEMO" },
+    live: { priceUsd: 0.18, liquidityUsd: 96000, asOf: ago(2) },
+  },
 ];
 
 export const demoAdminUsers = [
-  { id: "demo-u-1", email: "demo.owner@example.invalid", name: "Demo Owner", platformRole: "USER", status: "ACTIVE" },
-  { id: "demo-u-2", email: "demo.analyst@example.invalid", name: "Demo Analyst", platformRole: "USER", status: "ACTIVE" },
-  { id: "demo-u-3", email: "demo.mod@example.invalid", name: "Demo Moderator", platformRole: "MODERATOR", status: "ACTIVE" },
+  {
+    id: "demo-u-1",
+    email: "demo.owner@example.invalid",
+    name: "Demo Owner",
+    platformRole: "USER",
+    userType: "VENTURE_INVESTOR",
+    emailVerified: true,
+    createdAt: ago(60_000),
+    workspaces: [{ id: "demo-workspace", name: "Demo workspace", role: "OWNER" }],
+  },
+  {
+    id: "demo-u-2",
+    email: "demo.analyst@example.invalid",
+    name: "Demo Analyst",
+    platformRole: "USER",
+    userType: "RESEARCH_ANALYST",
+    emailVerified: true,
+    createdAt: ago(50_000),
+    workspaces: [{ id: "demo-workspace", name: "Demo workspace", role: "ANALYST" }],
+  },
+  {
+    id: "demo-u-3",
+    email: "demo.mod@example.invalid",
+    name: "Demo Moderator",
+    platformRole: "MODERATOR",
+    userType: "RESEARCH_ANALYST",
+    emailVerified: true,
+    createdAt: ago(40_000),
+    workspaces: [{ id: "demo-workspace", name: "Demo workspace", role: "ADMIN" }],
+  },
 ];
 
 export const demoCapabilities = {
@@ -233,11 +365,21 @@ export const demoCapabilities = {
     reviewGatesComplete: true,
     killSwitchClear: true,
   },
-  billing: { available: false, level: "DEMO", requiredEnv: [], reason: "Billing is disabled in demo mode." },
-  email: { available: false, level: "DEMO", requiredEnv: [], reason: "No email is sent in demo mode." },
+  billing: {
+    available: false,
+    level: "DEMO",
+    requiredEnv: [],
+    provider: "PAYSTACK",
+    checkoutReady: false,
+    webhookReady: false,
+    currency: "USD",
+    reason: "Billing is disabled in demo mode.",
+  },
+  email: { available: false, level: "DEMO", requiredEnv: [] },
   aiResearch: { available: true, level: "SIMULATED", requiredEnv: [] },
   heliusIndexed: { available: false, level: "DEMO", requiredEnv: [] },
-  oauth: { available: false, level: "DEMO", requiredEnv: [] },
+  oauth: { available: false, level: "DEMO", requiredEnv: [], providers: [] },
+  sso: { available: false, level: "DEMO", requiredEnv: [] },
   mfa: { available: false, level: "DEMO", requiredEnv: [] },
 };
 
@@ -248,27 +390,66 @@ export const demoTradingGates = {
   gates: [],
 };
 
+/** Demo workspace rides the Team plan so team/rooms/audit surfaces are explorable. */
+export const demoEntitlements = {
+  dossierAccess: "FULL",
+  ventureRegistrations: 2000,
+  researchRunsPerMonth: 400,
+  watchlists: 100,
+  alerts: true,
+  reportExport: true,
+  comparativeResearch: true,
+  savedSearches: 200,
+  priorityCollection: true,
+  researchRooms: true,
+  rolePermissions: true,
+  auditExports: true,
+  apiAccess: true,
+  apiMonthlyCalls: 50_000,
+  seats: 5,
+  ssoScim: false,
+} as const;
+
+export const demoPlan = {
+  code: "TEAM",
+  name: "Team",
+  monthlyPriceMicros: 299_000_000,
+  enterprise: false,
+  supportTier: "STANDARD" as const,
+  entitlements: { ...demoEntitlements },
+  subscription: null,
+};
+
+export const demoUsage = {
+  ventureRegistrations: { key: "ventureRegistrations", used: 3, limit: 2000, remaining: 1997 },
+  researchRunsPerMonth: { key: "researchRunsPerMonth", used: 2, limit: 400, remaining: 398 },
+  watchlists: { key: "watchlists", used: 2, limit: 100, remaining: 98 },
+  savedSearches: { key: "savedSearches", used: 0, limit: 200, remaining: 200 },
+  seats: { key: "seats", used: 1, limit: 5, remaining: 4 },
+  apiMonthlyCalls: { key: "apiMonthlyCalls", used: 0, limit: 50_000, remaining: 50_000 },
+};
+
 /** Mutable in-memory state for simulated actions. Lives only in the tab. */
 export const demoMutable = {
   watchlists: demoWatchlists.map((w) => ({ ...w, items: [...w.items] })),
-  runs: [...demoRuns],
-  intents: [...demoIntents],
+  runs: demoRuns.map((r) => ({ ...r })),
+  intents: demoIntents.map((i) => ({ ...i })),
   trades: [...demoTrades],
   sessions: [...demoSessions],
-  alerts: demoAlerts.map((a) => ({ ...a })),
+  alerts: demoAlerts.map((a) => ({ ...a, events: [...a.events] })),
   alertEvents: demoAlertEvents.map((e) => ({ ...e })),
-  savedSearches: [] as Array<{ id: string; name: string; query: string }>,
+  savedSearches: [] as Array<{ id: string; name: string; query: Record<string, string>; createdAt: string }>,
   users: demoAdminUsers.map((u) => ({ ...u })),
 };
 
 /** Reset simulated state when entering/exiting the sandbox. */
 export function resetDemoMutable(): void {
   demoMutable.watchlists = demoWatchlists.map((w) => ({ ...w, items: [...w.items] }));
-  demoMutable.runs = [...demoRuns];
-  demoMutable.intents = [...demoIntents];
+  demoMutable.runs = demoRuns.map((r) => ({ ...r }));
+  demoMutable.intents = demoIntents.map((i) => ({ ...i }));
   demoMutable.trades = [...demoTrades];
   demoMutable.sessions = [...demoSessions];
-  demoMutable.alerts = demoAlerts.map((a) => ({ ...a }));
+  demoMutable.alerts = demoAlerts.map((a) => ({ ...a, events: [...a.events] }));
   demoMutable.alertEvents = demoAlertEvents.map((e) => ({ ...e }));
   demoMutable.savedSearches = [];
   demoMutable.users = demoAdminUsers.map((u) => ({ ...u }));

@@ -431,7 +431,7 @@ function OrderIntents({ intents }: { intents: UseQueryResult<IntentsResponse> })
                 <TableRow key={it.id}>
                   <TableCell>
                     <Badge
-                      tone={it.status === "GATED_EXECUTION_DISABLED" ? "warning" : "success"}
+                      tone={it.status === "INTENT_RECORDED" ? "success" : "warning"}
                       dot
                       title={it.failureReason ?? it.status}
                     >
@@ -590,8 +590,14 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
               {wallets.map((w) => (
                 <li key={w.name}>
                   <Badge tone="success" dot>{w.name} detected</Badge>
-                  <button type="button" onClick={() => void handleConnect(w)} disabled={connecting === w.name || !w.chains.includes("solana:mainnet")} className="fs-data text-xs underline">
-                    {connecting === w.name ? "Connecting…" : connected ? "Connected" : "Connect"}
+                  <button
+                    type="button"
+                    aria-label={`Connect ${w.name}`}
+                    onClick={() => void handleConnect(w)}
+                    disabled={connecting === w.name || !w.chains.includes("solana:mainnet")}
+                    className="fs-data text-xs underline"
+                  >
+                    {connecting === w.name ? `Connecting to ${w.name}…` : `Connect ${w.name}`}
                   </button>
                 </li>
               ))}

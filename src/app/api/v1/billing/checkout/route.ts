@@ -1,14 +1,12 @@
-import { handler, ok } from "@/lib/contracts/http";
+import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { z } from "zod";
-import { createCheckoutIntent } from "@/lib/domain/billing/crypto";
+import { db } from "@/lib/db";
+import { initializeCheckout } from "@/lib/domain/billing/paystack";
+import { resolveAllowedOrigin } from "@/lib/domain/billing/origin";
 
 // Financial actions require workspace ADMIN+ (F-10): a VIEWER must never be
 // able to start a purchase for the workspace.
-//
-// Checkout is onchain: the response carries the destination wallet, the exact
-// USDC amount and the memo the payer must include. Nothing redirects to a
-// third-party hosted page.
 export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
@@ -16,12 +14,17 @@ export const POST = handler(async ({ req, requestId }) => {
   const body = z
     .object({ planCode: z.string().min(2).max(32) })
     .parse(await req.json().catch(() => ({})));
+  const user = await db.user.findUnique({ where: { id: ctx.userId }, select: { email: true } });
+  if (!user) throw new ApiHttpError("NOT_FOUND", "Account not found.", false);
 
-  const intent = await createCheckoutIntent({
+  const origin = resolveAllowedOrigin(req.headers.get("origin"), new URL(req.url).origin);
+  const checkout = await initializeCheckout({
     workspaceId: ctx.workspaceId,
     userId: ctx.userId,
-    planCode: body.planCode,
+    email: user.email,
+    planCode: body.planCode.trim().toUpperCase(),
+    origin,
   });
 
-  return { payload: ok({ provider: "usdc", ...intent }, requestId), status: 200 };
+  return { payload: ok(checkout, requestId), status: 200 };
 });

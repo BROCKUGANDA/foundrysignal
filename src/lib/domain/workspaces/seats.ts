@@ -1,9 +1,13 @@
-// Seat usage for a workspace: memberships + pending invitations against the
-// plan's seats entitlement. Read-only; enforcement lives where invites are
-// created.
+// Seat usage and enforcement for a workspace.
+//
+// Seats are memberships + pending (unaccepted, unrevoked, unexpired)
+// invitations. Enforcement lives in a shared helper called from invitation
+// creation/acceptance, SSO JIT and SCIM provisioning under the workspace lock.
 
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { assertPlanAllows, currentPlan } from "@/lib/domain/billing/entitlements";
+import { ApiHttpError } from "@/lib/contracts/http";
+import { assertPlanAllows, currentPlan, getEntitlements, planLimit } from "@/lib/domain/billing/entitlements";
 import type { AuthContext } from "@/lib/auth/context";
 
 export interface SeatUsage {
@@ -35,4 +39,32 @@ export async function getSeatUsage(ctx: AuthContext): Promise<SeatUsage> {
     used,
     available: limit === -1 ? null : Math.max(limit - used, 0),
   };
+}
+
+/** Throws 402 when adding one more member/invitation would exceed the plan seat cap. */
+export async function assertSeatAvailable(
+  tx: Prisma.TransactionClient,
+  workspaceId: string
+): Promise<{ limit: number; used: number }> {
+  const entitlements = await getEntitlements(workspaceId);
+  const limit = planLimit(entitlements, "seats");
+  if (limit === 0) {
+    throw new ApiHttpError("PAYMENT_REQUIRED", "Workspace seats are not included in this plan.", false, { feature: "seats" });
+  }
+  const [members, pendingInvitations] = await Promise.all([
+    tx.membership.count({ where: { workspaceId } }),
+    tx.membershipInvitation.count({
+      where: { workspaceId, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+    }),
+  ]);
+  const used = members + pendingInvitations;
+  if (limit !== -1 && used >= limit) {
+    throw new ApiHttpError(
+      "PAYMENT_REQUIRED",
+      "Workspace seat limit reached for your plan. Upgrade to invite more members.",
+      false,
+      { limit, used },
+    );
+  }
+  return { limit, used };
 }

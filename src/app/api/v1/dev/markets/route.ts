@@ -1,6 +1,7 @@
 import { apiHandler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { hasScope } from "@/lib/api/auth";
 import { db } from "@/lib/db";
+import { resolveVentureAccess } from "@/lib/domain/ventures/access";
 
 /**
  * Developer API: token market snapshots from the registry (newest per mint),
@@ -12,14 +13,20 @@ export const GET = apiHandler(async ({ requestId, api }) => {
   if (!hasScope(api.scopes, "read:markets")) {
     throw new ApiHttpError("FORBIDDEN", "API key lacks the read:markets scope.", false);
   }
-  const tokens = await db.tokenAsset.findMany({
-    take: 200,
+  const allTokens = await db.tokenAsset.findMany({
     orderBy: { mint: "asc" },
     include: {
-      venture: { select: { name: true, slug: true } },
+      venture: { select: { id: true, name: true, slug: true, visibility: true, workspaceId: true } },
       marketSnapshots: { orderBy: { asOf: "desc" }, take: 1 },
     },
   });
+  const tokens: typeof allTokens = [];
+  for (const token of allTokens) {
+    if ((await resolveVentureAccess({ workspaceId: api.workspaceId }, token.venture)) !== "NONE") {
+      tokens.push(token);
+      if (tokens.length >= 200) break;
+    }
+  }
   return {
     payload: ok(
       tokens.map((t) => ({
@@ -28,7 +35,7 @@ export const GET = apiHandler(async ({ requestId, api }) => {
         name: t.name,
         decimals: t.decimals,
         supply: t.supply,
-        venture: t.venture,
+        venture: { name: t.venture.name, slug: t.venture.slug },
         association: t.association,
         latestSnapshot: t.marketSnapshots[0]
           ? {

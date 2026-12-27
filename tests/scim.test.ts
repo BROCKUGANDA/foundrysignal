@@ -4,6 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
+import { ensurePlans } from "@/lib/domain/billing/plans";
 
 const { db } = await import("@/lib/db");
 const scim = await import("@/lib/domain/account/scim");
@@ -17,10 +18,16 @@ let workspaceId = "";
 beforeAll(async () => {
   process.env.SCIM_TOKEN = TOKEN;
   process.env.SSO_DEFAULT_ROLE = "ANALYST";
+  await ensurePlans();
   const workspace = await db.workspace.create({
     data: { name: `SCIM ${suffix}`, slug: `scim-${suffix}`, kind: "TEAM" },
   });
   workspaceId = workspace.id;
+  const plan = await db.plan.findUnique({ where: { code: "ENTERPRISE" } });
+  if (!plan) throw new Error("ENTERPRISE plan missing");
+  await db.subscription.create({
+    data: { workspaceId, planId: plan.id, status: "ACTIVE", provider: "paystack", providerRef: `scim-${suffix}` },
+  });
   process.env.SSO_DEFAULT_WORKSPACE_ID = workspaceId;
 });
 

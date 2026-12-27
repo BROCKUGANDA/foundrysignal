@@ -2,6 +2,7 @@ import { registerJob } from "@/lib/jobs/queue";
 import { executeResearchRun } from "@/lib/domain/research/engine";
 import { collectChainAsset } from "@/lib/domain/chain-assets/collector";
 import { db } from "@/lib/db";
+import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
 
 // Research generation worker — user-triggered, bounded retries (2), long timeout.
 registerJob("research_run", async (ctx) => {
@@ -29,7 +30,13 @@ registerJob("evaluate_alerts", async (ctx) => {
   ctx.log("evaluating alerts", { ventureId });
   const alerts = await db.alert.findMany({ where: { ventureId, active: true } });
   const since = new Date(Date.now() - 24 * 3600 * 1000);
+  const entitlementCache = new Map<string, boolean>();
   for (const alert of alerts) {
+    if (!entitlementCache.has(alert.workspaceId)) {
+      const entitlements = await getEntitlements(alert.workspaceId);
+      entitlementCache.set(alert.workspaceId, isEntitled(entitlements, "alerts"));
+    }
+    if (!entitlementCache.get(alert.workspaceId)) continue;
     let summary: string | null = null;
     if (alert.kind === "RELEASE_PUBLISHED") {
       const release = await db.releaseObservation.findFirst({
@@ -42,6 +49,12 @@ registerJob("evaluate_alerts", async (ctx) => {
         where: { ventureId, status: "CONTRADICTED", updatedAt: { gte: since } },
       });
       if (contradicted) summary = `Claim contradicted: ${contradicted.statement.slice(0, 120)}`;
+    } else if (alert.kind === "REPO_ACTIVITY") {
+      const repo = await db.repositoryObservation.findFirst({
+        where: { repository: { ventureId }, pushedAt: { gte: since } },
+        orderBy: { pushedAt: "desc" },
+      });
+      if (repo?.pushedAt) summary = `Repository activity detected (last push ${repo.pushedAt.toISOString().slice(0, 10)})`;
     } else if (alert.kind === "MARKET_MOVE") {
       const snap = await db.marketSnapshot.findFirst({
         where: { ventureId, asOf: { gte: since }, priceChange24h: { not: null } },

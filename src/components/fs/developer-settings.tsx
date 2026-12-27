@@ -14,11 +14,17 @@ interface ApiKeyRow {
   name: string;
   prefix: string;
   scopes: string[];
-  monthlyQuota: number;
   usedLast30d: number;
   lastUsedAt: string | null;
   revokedAt: string | null;
   createdAt: string;
+}
+
+interface ApiUsageReport {
+  windowDays: number;
+  totalCalls: number;
+  limit: number;
+  remaining: number | null;
 }
 
 interface WebhookRow {
@@ -42,6 +48,7 @@ const shortDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateStrin
 export function DeveloperSettings({ canManage }: { canManage: boolean }) {
   const qc = useQueryClient();
   const keys = useQuery({ queryKey: ["api-keys"], queryFn: () => api.get<ApiKeyRow[]>("/api/v1/dev/keys") });
+  const usage = useQuery({ queryKey: ["api-usage"], queryFn: () => api.get<ApiUsageReport>("/api/v1/dev/usage") });
   const hooks = useQuery({ queryKey: ["webhook-endpoints"], queryFn: () => api.get<WebhookRow[]>("/api/v1/webhooks") });
 
   const [keyName, setKeyName] = useState("");
@@ -104,8 +111,14 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
       <SectionShell title="API keys" glyph="development" id="fs-api-keys">
         <p className="-mt-1 text-xs text-ink-muted">
           Programmatic access to ventures, markets, networks and validated reports. Send the key in the{" "}
-          <code className="fs-data">x-api-key</code> header. Quota is set by your workspace plan.
+          <code className="fs-data">x-api-key</code> header. Quota is set by your workspace plan and shared across keys.
         </p>
+        {usage.data && (
+          <div className="rounded-md border border-[var(--fs-border)] bg-surface-2 px-3 py-2 text-2xs text-ink-muted">
+            Workspace API usage: <span className="fs-data text-ink">{usage.data.totalCalls}</span> /{" "}
+            <span className="fs-data text-ink">{usage.data.limit === -1 ? "Unlimited" : usage.data.limit}</span> calls in the last {usage.data.windowDays} days
+          </div>
+        )}
         {keys.isLoading && <LoadingState rows={2} label="API keys loading" />}
         {keys.isError && <ErrorState title="API keys unavailable" message={(keys.error as Error).message} onRetry={() => keys.refetch()} />}
         {keys.data && (
@@ -120,7 +133,7 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
                       {k.revokedAt ? <Badge tone="danger" dot>revoked</Badge> : <Badge tone="success" dot>active</Badge>}
                     </div>
                     <div className="fs-data text-2xs text-ink-faint">
-                      {k.prefix}… · {k.scopes.join(" ")} · {k.usedLast30d}/{k.monthlyQuota < 0 ? "∞" : k.monthlyQuota} calls (30d) · last used {shortDate(k.lastUsedAt)}
+                      {k.prefix}… · {k.scopes.join(" ")} · {k.usedLast30d} calls (30d) · last used {shortDate(k.lastUsedAt)}
                     </div>
                   </div>
                   {!k.revokedAt && canManage && (

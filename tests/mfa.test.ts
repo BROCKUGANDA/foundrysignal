@@ -79,7 +79,7 @@ describe("MFA capability", () => {
   test("fails closed when the key is missing — no bypass, no enrollment", async () => {
     const { user } = await makeUser("nokey");
     delete process.env.MFA_ENCRYPTION_KEY;
-    expect(mfa.startEnrollment({
+    await expect(mfa.startEnrollment({
       userId: user.id,
       password: "correct-password-123",
       currentPasswordHash: user.passwordHash,
@@ -89,7 +89,7 @@ describe("MFA capability", () => {
 
     const enrolled = await enroll("nokey-enrolled");
     delete process.env.MFA_ENCRYPTION_KEY;
-    expect(mfa.issueMfaChallenge(enrolled.user.id)).rejects.toMatchObject({ code: "CONFIGURATION_REQUIRED" });
+    await expect(mfa.issueMfaChallenge(enrolled.user.id)).rejects.toMatchObject({ code: "CONFIGURATION_REQUIRED" });
     process.env.MFA_ENCRYPTION_KEY = "test-mfa-key-32-bytes-derived-by-sha256";
   });
 });

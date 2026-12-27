@@ -41,11 +41,14 @@ export interface TabsProps {
   block?: boolean;
   /** Compact height for dense toolbars. */
   size?: "sm" | "md";
+  /** Stable id base shared with panels (defaults to a generated id). */
+  id?: string;
 }
 
-export function Tabs({ items, value, onValueChange, ariaLabel, className, block, size = "md" }: TabsProps) {
+export function Tabs({ items, value, onValueChange, ariaLabel, className, block, size = "md", id: idProp }: TabsProps) {
   const refs = React.useRef<Array<HTMLButtonElement | null>>([]);
-  const id = React.useId();
+  const generatedId = React.useId();
+  const id = idProp ?? generatedId;
 
   const focusIndex = (from: number, delta: number) => {
     const enabled = items.map((t, i) => (t.disabled ? -1 : i)).filter((i) => i >= 0);
@@ -187,6 +190,9 @@ export function TabbedPanels<T extends string>({
   defaultActive,
   size,
   block,
+  id: idProp,
+  value,
+  onValueChange,
 }: {
   items: ReadonlyArray<TabItem>;
   panels: Record<T, (isActive: boolean) => React.ReactNode>;
@@ -195,15 +201,26 @@ export function TabbedPanels<T extends string>({
   defaultActive?: T;
   size?: "sm" | "md";
   block?: boolean;
+  id?: string;
+  /** Controlled active tab; omit to let the component own it. */
+  value?: T;
+  onValueChange?: (value: T) => void;
 }) {
-  const [active, setActive] = React.useState<T>(
+  const [internal, setInternal] = React.useState<T>(
     () => defaultActive ?? (items.find((i) => !i.disabled)?.value as T) ?? ("" as T),
   );
-  const id = React.useId();
+  const active = value ?? internal;
+  const generatedId = React.useId();
+  const id = idProp ?? generatedId;
+  const setActive = (next: T) => {
+    if (value === undefined) setInternal(next);
+    onValueChange?.(next);
+  };
 
   return (
     <div className={cn("flex flex-col gap-4", className)}>
       <Tabs
+        id={id}
         items={items}
         value={active}
         onValueChange={(v) => setActive(v as T)}

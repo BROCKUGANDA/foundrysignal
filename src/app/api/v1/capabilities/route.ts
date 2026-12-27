@@ -1,6 +1,6 @@
 import { handler, ok } from "@/lib/contracts/http";
 import { getTradingReadiness } from "@/lib/domain/trading/gates";
-import { getCheckoutConfig } from "@/lib/domain/billing/crypto";
+import { getPaystackStatus } from "@/lib/domain/billing/paystack";
 import { isAiConfigured } from "@/lib/providers/ai";
 import { ssoConfigured } from "@/lib/auth/sso";
 import { db } from "@/lib/db";
@@ -22,6 +22,7 @@ export const GET = handler(async ({ requestId }) => {
   // hardcoded constant: all review gates APPROVED + kill switch CLEAR +
   // TRADING_ENABLED=true. Until then it reports GATED with the real reason.
   const trading = await getTradingReadiness();
+  const billingStatus = await getPaystackStatus();
   const evmMainnet = new EvmAdapter({ chain: mainnet });
   const evmSepolia = new EvmAdapter({ chain: sepolia });
   const capabilities = {
@@ -51,18 +52,18 @@ export const GET = handler(async ({ requestId }) => {
       killSwitchClear: trading.conditions.killSwitchClear,
     },
     billing: (() => {
-      const config = getCheckoutConfig();
+      const status = billingStatus;
       return {
-        available: config.configured,
-        level: config.configured ? "CONFIGURED_USDC" : "NOT_CONFIGURED",
-        provider: config.provider,
-        checkoutReady: config.checkoutReady,
-        requiredEnv: config.missingEnv,
-        mint: config.mint,
-        destination: config.destination,
-        reason: config.configured
-          ? "USDC checkout configured — Solana settlement verified onchain before entitlement."
-          : "USDC checkout not configured — checkout surfaces an explicit configuration-required state; no payments are simulated.",
+        available: status.configured,
+        level: status.configured ? "CONFIGURED_PAYSTACK" : "NOT_CONFIGURED",
+        provider: status.provider,
+        checkoutReady: status.checkoutReady,
+        webhookReady: status.webhookReady,
+        requiredEnv: status.missingEnv,
+        currency: status.currency,
+        reason: status.configured
+          ? "Paystack hosted checkout configured — payments are verified server-side before entitlement."
+          : "Paystack checkout not configured — checkout surfaces an explicit configuration-required state; no payments are simulated.",
       };
     })(),
     email: (() => {

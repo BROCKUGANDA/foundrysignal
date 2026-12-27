@@ -1,5 +1,6 @@
 import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
+import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { db } from "@/lib/db";
 import { diffReports, type ReportSnapshot } from "@/lib/domain/research/report-diff";
 
@@ -30,6 +31,7 @@ function toSnapshot(report: {
  */
 export const GET = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
+  await requireEntitlement(ctx, "comparativeResearch", "Comparative report diffing requires the Professional plan or above.");
   const id = req.nextUrl.pathname.split("/")[4]; // /api/v1/reports/{id}/diff
   const against = req.nextUrl.searchParams.get("against");
   if (!against) {
