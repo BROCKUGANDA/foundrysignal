@@ -1,22 +1,34 @@
 // Billing lifecycle worker — keeps Paystack subscriptions honest.
 //
 //   1. Daily sweep: expired local periods become PAST_DUE (entitlements fall
-//      back to Explorer); Paystack subscriptions ending within 3 days get one
-//      renewal reminder per owner/admin per period.
+//      back to Explorer) and expired trials become CANCELED; active Paystack
+//      subscriptions ending within 3 days get one renewal reminder per
+//      owner/admin per period.
 //   2. Reconciliation every 2 minutes: pending checkouts are verified against
 //      Paystack so a closed tab cannot lose a payment; Paystack subscriptions
 //      with a fallback ref or near/after period end are synchronized from the
 //      provider.
+//   3. Remote disable jobs: canceled/superseded/refunded subscriptions are
+//      disabled at Paystack with durable retries.
 
-import { registerJob, enqueue } from "@/lib/jobs/queue";
+import { registerJob, enqueue, type JobHandlerContext } from "@/lib/jobs/queue";
 import { db } from "@/lib/db";
+import { ApiHttpError } from "@/lib/contracts/http";
 import { sendRenewalReminderEmail } from "./notifications";
-import { getPaystackStatus, syncPaystackSubscription, verifyAndSettleCheckout } from "./paystack";
+import {
+  disablePaystackSubscriptionForLocal,
+  getPaystackConfig,
+  syncPaystackSubscription,
+  verifyAndSettleCheckout,
+} from "./paystack";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REMINDER_WINDOW_DAYS = 3;
 const RECONCILE_INTERVAL_MS = 2 * 60 * 1000;
-const RECONCILE_BATCH = 10;
+const RECONCILE_BATCH = 5;
+const RECONCILE_SUBSCRIPTION_BATCH = 10;
+const SWEEP_TIMEOUT_MS = 5 * 60 * 1000;
+const RECONCILE_TIMEOUT_MS = 5 * 60 * 1000;
 
 function dayKey(offsetDays = 0): string {
   return new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10);
@@ -26,21 +38,71 @@ function bucketKey(): number {
   return Math.floor(Date.now() / RECONCILE_INTERVAL_MS);
 }
 
-registerJob("billing_sweep", async (ctx) => {
-  const now = new Date();
+async function scheduleNextSweep(): Promise<void> {
+  await enqueue({
+    kind: "billing_sweep",
+    idempotencyKey: `billing-sweep-${dayKey(1)}`,
+    payload: { scheduledFor: dayKey(1) },
+    delayMs: DAY_MS,
+    maxAttempts: 5,
+    timeoutMs: SWEEP_TIMEOUT_MS,
+  });
+}
 
-  // 1. Expired active periods → PAST_DUE (entitlements fall back to Explorer).
+async function scheduleNextReconcile(): Promise<void> {
+  await enqueue({
+    kind: "billing_reconcile",
+    idempotencyKey: `billing-reconcile-${bucketKey() + 1}`,
+    payload: { scheduledFor: new Date(Date.now() + RECONCILE_INTERVAL_MS).toISOString() },
+    delayMs: RECONCILE_INTERVAL_MS,
+    maxAttempts: 5,
+    timeoutMs: RECONCILE_TIMEOUT_MS,
+  });
+}
+
+export async function runBillingSweep(ctx: JobHandlerContext): Promise<void> {
+  const now = new Date();
+  // Schedule the next run before doing work so a failed run cannot stop the
+  // daily lifecycle chain.
+  await scheduleNextSweep();
+
+  // 0. Before expiring Paystack rows, ask Paystack for the authoritative
+  // state. A delayed renewal webhook must not downgrade a paid workspace.
+  const expiredPaystack = await db.subscription.findMany({
+    where: {
+      provider: "paystack",
+      status: "ACTIVE",
+      currentPeriodEnd: { lt: now },
+    },
+    orderBy: { updatedAt: "asc" },
+    take: 20,
+    select: { id: true },
+  });
+  for (const sub of expiredPaystack) {
+    try {
+      await syncPaystackSubscription(sub.id);
+    } catch (err) {
+      ctx.log("expired subscription sync failed", { subscriptionId: sub.id, error: String(err).slice(0, 200) });
+    }
+  }
+
+  // 1. Expired active periods → PAST_DUE; expired trials → CANCELED.
   const expired = await db.subscription.updateMany({
     where: { status: "ACTIVE", currentPeriodEnd: { lt: now } },
     data: { status: "PAST_DUE" },
   });
+  const expiredTrials = await db.subscription.updateMany({
+    where: { status: "TRIALING", currentPeriodEnd: { lt: now } },
+    data: { status: "CANCELED", cancelAtPeriodEnd: false },
+  });
 
-  // 2. Renewal reminders for active Paystack subscriptions ending soon.
+  // 2. Renewal reminders for active, renewing Paystack subscriptions ending soon.
   const soon = new Date(now.getTime() + REMINDER_WINDOW_DAYS * DAY_MS);
   const expiring = await db.subscription.findMany({
     where: {
       provider: "paystack",
       status: "ACTIVE",
+      cancelAtPeriodEnd: false,
       currentPeriodEnd: { gte: now, lte: soon },
     },
   });
@@ -68,27 +130,37 @@ registerJob("billing_sweep", async (ctx) => {
     reminders += 1;
   }
 
-  // 3. Reschedule tomorrow (unique daily key; overlap-safe).
-  await enqueue({
-    kind: "billing_sweep",
-    idempotencyKey: `billing-sweep-${dayKey(1)}`,
-    payload: { scheduledFor: dayKey(1) },
-    delayMs: DAY_MS,
-    maxAttempts: 5,
+  ctx.log("billing sweep done", {
+    expired: expired.count,
+    expiredTrials: expiredTrials.count,
+    reminders,
+    expiring: expiring.length,
   });
+}
 
-  ctx.log("billing sweep done", { expired: expired.count, reminders, expiring: expiring.length });
-});
+registerJob("billing_sweep", runBillingSweep);
 
 registerJob("billing_reminder_marker", async (ctx) => {
   ctx.log("renewal reminder recorded");
 });
 
-registerJob("billing_reconcile", async (ctx) => {
-  const status = await getPaystackStatus();
-  if (!status.checkoutReady) {
-    ctx.log("billing reconcile skipped — Paystack checkout not configured");
-    await scheduleNextReconcile();
+registerJob("billing_disable_subscription", async (ctx) => {
+  const subscriptionId = typeof ctx.payload.subscriptionId === "string" ? ctx.payload.subscriptionId : null;
+  if (!subscriptionId) {
+    ctx.log("disable job missing subscriptionId");
+    return;
+  }
+  const ok = await disablePaystackSubscriptionForLocal(subscriptionId);
+  ctx.log("subscription disable processed", { subscriptionId, ok });
+});
+
+export async function runBillingReconcile(ctx: JobHandlerContext): Promise<void> {
+  // Keep the reconciliation chain alive even if this run fails or times out.
+  await scheduleNextReconcile();
+
+  const config = getPaystackConfig();
+  if (!config.checkoutReady) {
+    ctx.log("billing reconcile skipped — Paystack secret key not configured");
     return;
   }
 
@@ -100,6 +172,7 @@ registerJob("billing_reconcile", async (ctx) => {
   });
   let confirmed = 0;
   let abandoned = 0;
+  let failedCheckouts = 0;
   for (const checkout of pending) {
     try {
       const result = await verifyAndSettleCheckout({ workspaceId: checkout.workspaceId, reference: checkout.reference });
@@ -113,13 +186,23 @@ registerJob("billing_reconcile", async (ctx) => {
       }
     } catch (err) {
       ctx.log("checkout reconcile failed", { reference: checkout.reference, error: String(err).slice(0, 200) });
+      if (err instanceof ApiHttpError && !err.retryable) {
+        // A permanent mismatch must not occupy the batch forever.
+        await db.billingCheckout
+          .updateMany({
+            where: { id: checkout.id, status: "PENDING" },
+            data: { status: "FAILED", failureReason: `Reconcile: ${err.message}`.slice(0, 500) },
+          })
+          .catch(() => undefined);
+        failedCheckouts += 1;
+      }
     }
   }
 
   const candidates = await db.subscription.findMany({
     where: { provider: "paystack", status: { in: ["ACTIVE", "PAST_DUE"] } },
     orderBy: { updatedAt: "asc" },
-    take: RECONCILE_BATCH * 2,
+    take: RECONCILE_SUBSCRIPTION_BATCH,
   });
   let synced = 0;
   const soon = new Date(now.getTime() + DAY_MS);
@@ -131,43 +214,54 @@ registerJob("billing_reconcile", async (ctx) => {
     if (!needsSync) continue;
     try {
       const result = await syncPaystackSubscription(sub.id);
-      if (result.synced) synced += 1;
+      if (result.synced) {
+        synced += 1;
+      } else {
+        // Rotate failed rows to the back of the updatedAt queue.
+        await db.subscription.update({ where: { id: sub.id }, data: { updatedAt: new Date() } }).catch(() => undefined);
+      }
     } catch (err) {
       ctx.log("subscription reconcile failed", { subscriptionId: sub.id, error: String(err).slice(0, 200) });
+      await db.subscription.update({ where: { id: sub.id }, data: { updatedAt: new Date() } }).catch(() => undefined);
     }
   }
 
-  ctx.log("billing reconcile done", { checkedCheckouts: pending.length, confirmed, abandoned, synced });
-  await scheduleNextReconcile();
-});
-
-async function scheduleNextReconcile(): Promise<void> {
-  await enqueue({
-    kind: "billing_reconcile",
-    idempotencyKey: `billing-reconcile-${bucketKey() + 1}`,
-    payload: { scheduledFor: new Date(Date.now() + RECONCILE_INTERVAL_MS).toISOString() },
-    delayMs: RECONCILE_INTERVAL_MS,
-    maxAttempts: 3,
+  ctx.log("billing reconcile done", {
+    checkedCheckouts: pending.length,
+    confirmed,
+    abandoned,
+    failedCheckouts,
+    synced,
   });
 }
 
+registerJob("billing_reconcile", runBillingReconcile);
+
 /** Boot-time kick-off: schedule today's sweep if none is pending/completed. */
 export async function ensureBillingSweepScheduled(): Promise<void> {
+  const key = `billing-sweep-${dayKey()}`;
+  const existing = await db.jobRecord.findUnique({ where: { idempotencyKey: key } });
+  if (existing && existing.status !== "DEAD") return;
   await enqueue({
     kind: "billing_sweep",
-    idempotencyKey: `billing-sweep-${dayKey()}`,
+    idempotencyKey: key,
     payload: { scheduledFor: dayKey() },
     maxAttempts: 5,
+    timeoutMs: SWEEP_TIMEOUT_MS,
   });
 }
 
 /** Boot-time kick-off for Paystack reconciliation (safe when unconfigured). */
 export async function ensureBillingReconcileScheduled(): Promise<void> {
+  const key = `billing-reconcile-${bucketKey()}`;
+  const existing = await db.jobRecord.findUnique({ where: { idempotencyKey: key } });
+  if (existing && existing.status !== "DEAD") return;
   await enqueue({
     kind: "billing_reconcile",
-    idempotencyKey: `billing-reconcile-${bucketKey()}`,
+    idempotencyKey: key,
     payload: { scheduledFor: new Date(Date.now() + RECONCILE_INTERVAL_MS).toISOString() },
     delayMs: RECONCILE_INTERVAL_MS,
-    maxAttempts: 3,
+    maxAttempts: 5,
+    timeoutMs: RECONCILE_TIMEOUT_MS,
   });
 }

@@ -40,6 +40,7 @@ export function EntitlementsView() {
     [pricing.data?.plans],
   );
   const plan = current.data?.plan;
+  const isTrial = plan?.subscription?.status === "TRIALING" && plan.subscription.provider !== "paystack";
   const usage = current.data?.usage ?? {};
   const usageMetrics: UsageMetric[] = Object.values(usage).filter((metric): metric is UsageMetric => !!metric);
 
@@ -154,7 +155,7 @@ export function EntitlementsView() {
                             <div className="text-xs font-semibold text-ink">{item.name}</div>
                             <div className="fs-data mt-0.5 text-2xs font-normal text-ink-faint">{planPrice(item)}</div>
                             <div className="mt-1.5">
-                              {isCurrent ? (
+                              {isCurrent && !isTrial ? (
                                 <Badge tone="info" size="sm">current</Badge>
                               ) : item.enterprise ? (
                                 <Button size="sm" variant="outline" asChild>
@@ -162,7 +163,7 @@ export function EntitlementsView() {
                                 </Button>
                               ) : item.monthlyPriceMicros > 0 ? (
                                 <Button size="sm" variant="outline" onClick={() => navigate("settings", { checkout: item.code })}>
-                                  Choose
+                                  {isCurrent && isTrial ? "Subscribe" : "Choose"}
                                 </Button>
                               ) : (
                                 <Button size="sm" variant="ghost" onClick={() => navigate("settings")}>

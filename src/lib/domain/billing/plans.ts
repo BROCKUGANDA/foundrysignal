@@ -176,28 +176,58 @@ export const PLAN_SEED: PlanSeed[] = [
   },
 ];
 
-/** Idempotently seeds the plan catalog. Existing rows are updated in place. */
-export async function ensurePlans(): Promise<void> {
+let ensurePlansInFlight: Promise<void> | null = null;
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return !!err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002";
+}
+
+async function seedPlans(): Promise<void> {
   for (const p of PLAN_SEED) {
-    await db.plan.upsert({
-      where: { code: p.code },
-      create: {
-        code: p.code,
-        name: p.name,
-        monthlyPriceMicros: p.monthlyPriceMicros,
-        entitlementsJson: JSON.stringify(p.entitlements),
-        supportTier: p.supportTier,
-        sort: p.sort,
-      },
-      update: {
-        name: p.name,
-        monthlyPriceMicros: p.monthlyPriceMicros,
-        entitlementsJson: JSON.stringify(p.entitlements),
-        supportTier: p.supportTier,
-        sort: p.sort,
-        active: true,
-      },
+    try {
+      await db.plan.upsert({
+        where: { code: p.code },
+        create: {
+          code: p.code,
+          name: p.name,
+          monthlyPriceMicros: p.monthlyPriceMicros,
+          entitlementsJson: JSON.stringify(p.entitlements),
+          supportTier: p.supportTier,
+          sort: p.sort,
+        },
+        update: {
+          name: p.name,
+          monthlyPriceMicros: p.monthlyPriceMicros,
+          entitlementsJson: JSON.stringify(p.entitlements),
+          supportTier: p.supportTier,
+          sort: p.sort,
+          active: true,
+        },
+      });
+    } catch (err) {
+      // Concurrent first-boot seeding can race on the unique code; the row
+      // exists after the other writer commits, so the seed is still complete.
+      if (!isUniqueConstraintError(err)) throw err;
+    }
+  }
+}
+
+/** Idempotently seeds the plan catalog. Concurrent callers share one pass. */
+export async function ensurePlans(): Promise<void> {
+  if (!ensurePlansInFlight) {
+    ensurePlansInFlight = seedPlans().finally(() => {
+      ensurePlansInFlight = null;
     });
+  }
+  return ensurePlansInFlight;
+}
+
+function parseEntitlementsJson(json: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(json);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
   }
 }
 
@@ -213,7 +243,7 @@ export async function listActivePlans(): Promise<PlanView[]> {
     currency: r.currency,
     enterprise: r.monthlyPriceMicros < 0,
     supportTier: r.supportTier === "DEDICATED" ? "DEDICATED" : "STANDARD",
-    entitlements: JSON.parse(r.entitlementsJson) as Record<string, unknown>,
+    entitlements: parseEntitlementsJson(r.entitlementsJson),
     sort: r.sort,
   }));
 }

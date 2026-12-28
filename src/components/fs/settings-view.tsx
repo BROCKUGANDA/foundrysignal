@@ -209,9 +209,11 @@ function BillingSection({
   const payments = useQuery({
     queryKey: ["billing", "payments"],
     queryFn: () => api.get<{ payments: BillingPaymentRow[] }>("/api/v1/billing/payments"),
-    enabled: canPurchase && billing.data?.workspace.configured === true,
+    enabled: canPurchase && !!billing.data,
   });
   const [verification, setVerification] = React.useState<VerificationResult | null>(null);
+  const [pollAttempts, setPollAttempts] = React.useState(0);
+  const [pollingStopped, setPollingStopped] = React.useState(false);
   const autoCheckout = React.useRef<string | null>(null);
   const autoVerify = React.useRef<string | null>(null);
 
@@ -262,13 +264,29 @@ function BillingSection({
     verify.mutate(returnReference);
   }, [returnReference, canPurchase, billing.data, verify]);
 
-  // Poll verification while Paystack still reports the payment as pending.
+  // Reset polling state whenever a different return reference is shown.
+  React.useEffect(() => {
+    setVerification(null);
+    setPollAttempts(0);
+    setPollingStopped(false);
+  }, [returnReference]);
+
+  // Poll only after an explicit PENDING response; stop on terminal/error states.
   React.useEffect(() => {
     if (!returnReference || !canPurchase) return;
-    if (verification && verification.status !== "PENDING") return;
-    const id = window.setInterval(() => verify.mutate(returnReference), 3000);
+    if (!verification || verification.status !== "PENDING") return;
+    if (verify.isError || pollingStopped) return;
+    if (pollAttempts >= 100) {
+      setPollingStopped(true);
+      return;
+    }
+    const id = window.setInterval(() => {
+      if (verify.isPending) return;
+      setPollAttempts((n) => n + 1);
+      verify.mutate(returnReference);
+    }, 3000);
     return () => window.clearInterval(id);
-  }, [returnReference, canPurchase, verification, verify]);
+  }, [returnReference, canPurchase, verification, verify, verify.isError, verify.isPending, pollAttempts, pollingStopped]);
 
   return (
     <SectionShell title="Billing" glyph="market" id="fs-billing">
@@ -344,6 +362,19 @@ function BillingSection({
             >
               <div className="font-medium">{verification.status} · {verification.reference}</div>
               <div className="mt-0.5">{verification.note}</div>
+              {verification.status === "PENDING" && pollingStopped && (
+                <div className="mt-1 text-ink-muted">
+                  Still pending after several checks. Paystack will notify us when it completes; refresh this page later.
+                </div>
+              )}
+            </div>
+          )}
+          {verify.isError && !verification && returnReference && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--fs-danger-border)] bg-[var(--fs-danger-bg)] px-3 py-2 text-2xs leading-relaxed text-[var(--fs-danger-fg)]">
+              <span>Verification failed: {verify.error instanceof Error ? verify.error.message : "try again"}</span>
+              <Button size="sm" variant="outline" loading={verify.isPending} onClick={() => verify.mutate(returnReference)}>
+                Retry verification
+              </Button>
             </div>
           )}
 
@@ -365,11 +396,13 @@ function BillingSection({
                     </div>
                   )}
                 </div>
-                {canPurchase && billing.data.workspace.subscription?.provider === "paystack" && (
-                  <Button size="sm" variant="outline" loading={manage.isPending} loadingLabel="Opening" onClick={() => manage.mutate()}>
-                    Manage subscription
-                  </Button>
-                )}
+                {canPurchase &&
+                  billing.data.workspace.subscription?.provider === "paystack" &&
+                  ["ACTIVE", "PAST_DUE"].includes(billing.data.workspace.subscription.status) && (
+                    <Button size="sm" variant="outline" loading={manage.isPending} loadingLabel="Opening" onClick={() => manage.mutate()}>
+                      Manage subscription
+                    </Button>
+                  )}
               </div>
 
               <div className="grid gap-2 sm:grid-cols-2">
@@ -395,7 +428,26 @@ function BillingSection({
 
           {billing.data.workspace.configured && (
             <div className="flex flex-col gap-2">
-              {billing.data.plans.map((plan) => (
+              {(() => {
+                const subscription = billing.data.workspace.subscription;
+                const isTrial = subscription?.status === "TRIALING" && subscription.provider !== "paystack";
+                return billing.data.plans.map((plan) => {
+                  const samePlan = billing.data.workspace.plan.code === plan.code;
+                  const activePaystackSame =
+                    samePlan && subscription?.provider === "paystack" && subscription.status === "ACTIVE";
+                  const paidPaystack = subscription?.provider === "paystack" && ["ACTIVE", "PAST_DUE"].includes(subscription.status);
+                  const actionLabel = activePaystackSame
+                    ? "Current plan"
+                    : samePlan && isTrial
+                      ? `Subscribe to ${plan.name}`
+                      : samePlan && subscription && subscription.provider !== "paystack"
+                        ? "Move to Paystack"
+                        : samePlan
+                          ? "Restart plan"
+                          : paidPaystack
+                            ? `Switch to ${plan.name}`
+                            : "Choose plan";
+                  return (
                 <div
                   key={plan.code}
                   className={cn(
@@ -408,19 +460,19 @@ function BillingSection({
                       <div className="text-sm font-medium text-ink">{plan.name}</div>
                       <div className="fs-data text-2xs text-ink-faint">
                         {priceDisplay(plan.monthlyPriceMicros)} {plan.currency} / month
-                        {billing.data.workspace.plan.code === plan.code ? " · current" : ""}
+                        {samePlan ? (isTrial ? " · trial" : " · current") : ""}
                       </div>
                     </div>
                     {canPurchase ? (
                       <Button
                         size="sm"
-                        variant={billing.data.workspace.plan.code === plan.code ? "outline" : "primary"}
-                        disabled={billing.data.workspace.plan.code === plan.code}
+                        variant={activePaystackSame ? "outline" : "primary"}
+                        disabled={activePaystackSame}
                         onClick={() => startCheckout.mutate(plan.code)}
                         loading={startCheckout.isPending && startCheckout.variables === plan.code}
                         loadingLabel="Opening Paystack"
                       >
-                        {billing.data.workspace.plan.code === plan.code ? "Current plan" : "Choose plan"}
+                        {actionLabel}
                       </Button>
                     ) : (
                       <span className="fs-data text-2xs text-ink-faint">admin only</span>
@@ -435,7 +487,9 @@ function BillingSection({
                     ))}
                   </ul>
                 </div>
-              ))}
+                  );
+                });
+              })()}
               {!canPurchase && (
                 <p className="text-2xs leading-relaxed text-ink-faint">
                   Purchases are restricted to workspace admins and owners.
@@ -458,7 +512,7 @@ function BillingSection({
                         <div className="fs-data text-ink-faint">{p.reference} · {p.provider}{p.channel ? ` · ${p.channel}` : ""}</div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Badge tone={p.status === "SUCCEEDED" ? "success" : p.status === "REFUNDED" ? "warning" : "danger"}>{p.status}</Badge>
+                        <Badge tone={p.status === "SUCCEEDED" ? "success" : p.status === "REFUNDED" || p.status === "PARTIALLY_REFUNDED" ? "warning" : "danger"}>{p.status}</Badge>
                         <span className="fs-data text-ink-faint">{p.paidAt ? new Date(p.paidAt).toLocaleDateString() : "—"}</span>
                       </div>
                     </li>

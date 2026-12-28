@@ -6,16 +6,19 @@
 // and no payment state is simulated.
 
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import type { Subscription } from "@prisma/client";
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { isRecord } from "@/lib/contracts/guards";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { enqueue } from "@/lib/jobs/queue";
 import { withWorkspaceLock } from "./quota";
 import { ensurePlans, PAID_PLAN_CODES } from "./plans";
 import {
   sendPaymentFailedEmail,
   sendPaymentSucceededEmail,
   sendSubscriptionCanceledEmail,
+  sendRefundFailedEmail,
   sendRefundProcessedEmail,
 } from "./notifications";
 
@@ -164,6 +167,7 @@ interface PaystackTransaction {
   metadata: Record<string, unknown> | null;
   customerCode: string | null;
   customerId: string | null;
+  planCode: string | null;
 }
 
 function parseTransaction(data: unknown): PaystackTransaction {
@@ -177,6 +181,11 @@ function parseTransaction(data: unknown): PaystackTransaction {
     throw new Error("Paystack verify response is missing required fields");
   }
   const customer = isRecord(data.customer) ? data.customer : null;
+  const planObject = isRecord(data.plan_object) ? data.plan_object : null;
+  const planCode =
+    (planObject ? stringField(planObject, "plan_code") : null) ??
+    stringField(data, "plan") ??
+    stringField(data, "plan_code");
   return {
     id: String(id),
     status,
@@ -189,6 +198,7 @@ function parseTransaction(data: unknown): PaystackTransaction {
     metadata: parseMetadata(data.metadata),
     customerCode: customer ? stringField(customer, "customer_code") : null,
     customerId: customer && numberField(customer, "id") !== null ? String(numberField(customer, "id")) : null,
+    planCode,
   };
 }
 
@@ -199,6 +209,8 @@ interface PaystackSubscription {
   customerCode: string | null;
   customerId: string | null;
   nextPaymentDate: Date | null;
+  emailToken: string | null;
+  createdAt: Date | null;
 }
 
 function parseSubscription(data: unknown): PaystackSubscription {
@@ -216,6 +228,8 @@ function parseSubscription(data: unknown): PaystackSubscription {
     customerCode: customer ? stringField(customer, "customer_code") : null,
     customerId: customerId === null ? null : String(customerId),
     nextPaymentDate: parseDate(data.next_payment_date),
+    emailToken: stringField(data, "email_token"),
+    createdAt: parseDate(data.createdAt) ?? parseDate(data.created_at),
   };
 }
 
@@ -336,6 +350,52 @@ export interface CreatedCheckout {
   currency: "USD";
 }
 
+const CHECKOUT_REUSE_WINDOW_MS = 30 * 60 * 1000;
+const CHECKOUT_INFLIGHT_WINDOW_MS = 60 * 1000;
+
+function checkoutResponse(row: {
+  reference: string;
+  authorizationUrl: string;
+  planCode: string;
+  amountSubunit: number;
+}): CreatedCheckout {
+  return {
+    provider: "paystack",
+    reference: row.reference,
+    authorizationUrl: row.authorizationUrl,
+    planCode: row.planCode,
+    amountSubunit: row.amountSubunit,
+    amountDisplay: (row.amountSubunit / 100).toFixed(2),
+    currency: PAYSTACK_CURRENCY,
+  };
+}
+
+/** Confirms the live Paystack plan matches the local price/currency/interval. */
+async function validateRemotePlan(planCode: string, expected: { amount: number; currency: string; interval: string }) {
+  const remote = await paystackRequest(
+    `/plan/${encodeURIComponent(planCode)}`,
+    { method: "GET" },
+    parsePlan
+  );
+  if (
+    remote.amount !== expected.amount ||
+    remote.currency.toUpperCase() !== expected.currency.toUpperCase() ||
+    remote.interval.toLowerCase() !== expected.interval.toLowerCase()
+  ) {
+    throw new ApiHttpError(
+      "CONFIGURATION_REQUIRED",
+      `Paystack plan ${planCode} does not match the local catalog. Run: bun run billing:paystack:setup`,
+      false,
+      {
+        planCode,
+        expected: { amount: expected.amount, currency: expected.currency, interval: expected.interval },
+        actual: { amount: remote.amount, currency: remote.currency, interval: remote.interval },
+        action: "billing:paystack:setup",
+      }
+    );
+  }
+}
+
 export async function initializeCheckout(input: {
   workspaceId: string;
   userId: string;
@@ -372,19 +432,91 @@ export async function initializeCheckout(input: {
   }
 
   const amountSubunit = usdMicrosToPaystackAmount(plan.monthlyPriceMicros);
-  const reference = `FS-${randomUUID()}`;
-  const origin = input.origin.replace(/\/+$/, "");
-  const checkout = await db.billingCheckout.create({
-    data: {
-      reference,
-      workspaceId: input.workspaceId,
-      userId: input.userId,
-      planCode: plan.code,
-      amountSubunit,
-      currency: PAYSTACK_CURRENCY,
-      status: "PENDING",
-    },
+  await validateRemotePlan(plan.paystackPlanCode, {
+    amount: amountSubunit,
+    currency: PAYSTACK_CURRENCY,
+    interval: "monthly",
   });
+
+  const now = new Date();
+  const origin = input.origin.replace(/\/+$/, "");
+  const prepared = await withWorkspaceLock(input.workspaceId, async (tx) => {
+    const active = await tx.subscription.findMany({
+      where: {
+        workspaceId: input.workspaceId,
+        status: { in: ["ACTIVE", "TRIALING"] },
+        OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { gte: now } }],
+      },
+    });
+    const activePlanIds = [...new Set(active.map((s) => s.planId))];
+    const activePlans = activePlanIds.length
+      ? await tx.plan.findMany({ where: { id: { in: activePlanIds } }, select: { id: true, code: true, monthlyPriceMicros: true } })
+      : [];
+    const activePlanById = new Map(activePlans.map((p) => [p.id, p]));
+    for (const sub of active) {
+      const activePlan = activePlanById.get(sub.planId);
+      if (activePlan && activePlan.monthlyPriceMicros < 0) {
+        throw new ApiHttpError("CONFLICT", "Your Enterprise plan is managed by sales; self-serve checkout is unavailable.", false);
+      }
+      if (sub.provider === BILLING_PROVIDER && sub.status === "ACTIVE" && activePlan?.code === plan.code) {
+        throw new ApiHttpError(
+          "CONFLICT",
+          `This workspace already has an active ${plan.name} subscription. Manage it from Settings → Billing.`,
+          false
+        );
+      }
+    }
+
+    const pending = await tx.billingCheckout.findMany({
+      where: { workspaceId: input.workspaceId, status: "PENDING" },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+    });
+    const reusable = pending.find(
+      (c) =>
+        c.planCode === plan.code &&
+        !!c.authorizationUrl &&
+        c.createdAt.getTime() > now.getTime() - CHECKOUT_REUSE_WINDOW_MS
+    );
+    if (reusable?.authorizationUrl) {
+      return { existing: checkoutResponse({ ...reusable, authorizationUrl: reusable.authorizationUrl }) };
+    }
+    const inflight = pending.find(
+      (c) => !c.authorizationUrl && c.createdAt.getTime() > now.getTime() - CHECKOUT_INFLIGHT_WINDOW_MS
+    );
+    if (inflight) {
+      throw new ApiHttpError("CONFLICT", "A checkout is already being created; retry in a moment.", true);
+    }
+    await tx.billingCheckout.updateMany({
+      where: {
+        workspaceId: input.workspaceId,
+        status: "PENDING",
+        OR: [
+          { authorizationUrl: null, createdAt: { lt: new Date(now.getTime() - CHECKOUT_INFLIGHT_WINDOW_MS) } },
+          { createdAt: { lt: new Date(now.getTime() - CHECKOUT_REUSE_WINDOW_MS) } },
+        ],
+      },
+      data: { status: "ABANDONED", failureReason: "Superseded by a newer checkout." },
+    });
+
+    const reference = `FS-${randomUUID()}`;
+    const checkout = await tx.billingCheckout.create({
+      data: {
+        reference,
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        planCode: plan.code,
+        amountSubunit,
+        currency: PAYSTACK_CURRENCY,
+        status: "PENDING",
+      },
+    });
+    return { checkout };
+  });
+
+  if (prepared.existing) return prepared.existing;
+  const checkout = prepared.checkout;
+  if (!checkout) throw new ApiHttpError("INTERNAL", "Checkout could not be prepared.", false);
 
   try {
     const initialized = await paystackRequest(
@@ -395,18 +527,30 @@ export async function initializeCheckout(input: {
           email: input.email,
           amount: amountSubunit,
           currency: PAYSTACK_CURRENCY,
-          reference,
-          callback_url: `${origin}/settings?billing=return&reference=${encodeURIComponent(reference)}`,
+          reference: checkout.reference,
+          callback_url: `${origin}/settings?billing=return&reference=${encodeURIComponent(checkout.reference)}`,
           plan: plan.paystackPlanCode,
           metadata: JSON.stringify({
             workspaceId: input.workspaceId,
             planCode: plan.code,
-            checkoutReference: reference,
+            checkoutReference: checkout.reference,
           }),
         }),
       },
       parseInitializeData
     );
+    if (initialized.reference !== checkout.reference) {
+      throw new Error("Paystack returned a different transaction reference.");
+    }
+    let authorizationUrl: URL;
+    try {
+      authorizationUrl = new URL(initialized.authorizationUrl);
+    } catch {
+      throw new Error("Paystack returned an invalid authorization URL.");
+    }
+    if (authorizationUrl.protocol !== "https:") {
+      throw new Error("Paystack returned a non-HTTPS authorization URL.");
+    }
     await db.billingCheckout.update({
       where: { id: checkout.id },
       data: { authorizationUrl: initialized.authorizationUrl },
@@ -417,12 +561,12 @@ export async function initializeCheckout(input: {
       action: "BILLING_CHECKOUT_CREATED",
       targetType: "Plan",
       targetId: plan.id,
-      summary: `Paystack checkout ${reference} for ${plan.code}`,
-      metadata: { reference, planCode: plan.code, workspaceId: input.workspaceId },
+      summary: `Paystack checkout ${checkout.reference} for ${plan.code}`,
+      metadata: { reference: checkout.reference, planCode: plan.code, workspaceId: input.workspaceId },
     });
     return {
       provider: "paystack",
-      reference,
+      reference: checkout.reference,
       authorizationUrl: initialized.authorizationUrl,
       planCode: plan.code,
       amountSubunit,
@@ -458,26 +602,161 @@ function noteFor(status: CheckoutVerification["status"]): string {
   }
 }
 
+function customerMatches(
+  remote: { customerCode: string | null; customerId: string | null },
+  expected: { customerCode: string | null; customerId: string | null }
+): boolean {
+  if (expected.customerCode && remote.customerCode) return remote.customerCode === expected.customerCode;
+  if (expected.customerId && remote.customerId) return remote.customerId === expected.customerId;
+  // Never accept a subscription when neither side proves the same customer.
+  return false;
+}
+
+function activeSubscriptionStatus(status: string): boolean {
+  return ["active", "non-renewing", "non_renewing", "attention", "pending"].includes(status);
+}
+
+function sortNewestSubscription(list: PaystackSubscription[]): PaystackSubscription[] {
+  return [...list].sort((a, b) => {
+    const aTime = a.createdAt?.getTime() ?? a.nextPaymentDate?.getTime() ?? 0;
+    const bTime = b.createdAt?.getTime() ?? b.nextPaymentDate?.getTime() ?? 0;
+    return bTime - aTime;
+  });
+}
+
+async function listRemoteSubscriptions(customerId: string | null): Promise<PaystackSubscription[]> {
+  const query = customerId
+    ? `?customer=${encodeURIComponent(customerId)}&perPage=100`
+    : "?perPage=100";
+  const out: PaystackSubscription[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const batch = await paystackRequest(
+      `/subscription${query}&page=${page}`,
+      { method: "GET" },
+      parseSubscriptionList
+    );
+    out.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return out;
+}
+
 async function findPaystackSubscription(input: {
   customerId: string | null;
   customerCode: string | null;
   planCode: string;
 }): Promise<PaystackSubscription | null> {
+  if (!input.customerId && !input.customerCode) return null;
   try {
-    const query = input.customerId ? `?customer=${encodeURIComponent(input.customerId)}&perPage=50` : "?perPage=100";
-    const list = await paystackRequest(`/subscription${query}`, { method: "GET" }, parseSubscriptionList);
-    return list.find((s) =>
-      s.planCode === input.planCode &&
-      (!input.customerCode || !s.customerCode || s.customerCode === input.customerCode) &&
-      ["active", "non-renewing", "non_renewing", "attention", "pending"].includes(s.status)
-    ) ?? null;
+    const list = await listRemoteSubscriptions(input.customerId);
+    const matches = list.filter(
+      (s) =>
+        s.planCode === input.planCode &&
+        activeSubscriptionStatus(s.status) &&
+        customerMatches(s, { customerCode: input.customerCode, customerId: input.customerId })
+    );
+    return sortNewestSubscription(matches)[0] ?? null;
   } catch {
     return null;
   }
 }
 
+async function fetchPaystackSubscription(code: string): Promise<PaystackSubscription> {
+  return paystackRequest(`/subscription/${encodeURIComponent(code)}`, { method: "GET" }, parseSubscription);
+}
+
+/** Disables a remote Paystack subscription so it cannot charge again. */
+export async function disablePaystackSubscription(code: string): Promise<void> {
+  let remote: PaystackSubscription;
+  try {
+    remote = await fetchPaystackSubscription(code);
+  } catch (err) {
+    if (err instanceof ApiHttpError && /not found|does not exist|404/i.test(err.message)) return;
+    throw err;
+  }
+  if (["cancelled", "canceled", "completed", "complete"].includes(remote.status.toLowerCase())) {
+    return;
+  }
+  if (!remote.emailToken) {
+    throw new ApiHttpError("PROVIDER_UNAVAILABLE", "Paystack subscription has no email token for cancellation.", false);
+  }
+  try {
+    await paystackRequest(
+      "/subscription/disable",
+      { method: "POST", body: JSON.stringify({ code: remote.code, token: remote.emailToken }) },
+      (data) => data
+    );
+  } catch (err) {
+    if (err instanceof ApiHttpError && /already|disabled|cancel|not found|does not exist/i.test(err.message)) {
+      return;
+    }
+    throw err;
+  }
+}
+
+/** Resolves the remote subscription code for a local row and disables it. */
+export async function disablePaystackSubscriptionForLocal(subscriptionId: string): Promise<boolean> {
+  const sub = await db.subscription.findUnique({ where: { id: subscriptionId } });
+  if (!sub || sub.provider !== BILLING_PROVIDER) return false;
+  let code = sub.providerRef && !sub.providerRef.startsWith("checkout:") ? sub.providerRef : null;
+  if (!code) {
+    const plan = await db.plan.findUnique({ where: { id: sub.planId } });
+    if (plan?.paystackPlanCode) {
+      const remote = await findPaystackSubscription({
+        customerId: sub.providerCustomerId,
+        customerCode: sub.providerCustomerRef,
+        planCode: plan.paystackPlanCode,
+      });
+      code = remote?.code ?? null;
+    }
+  }
+  if (code) await disablePaystackSubscription(code);
+  await db.subscription.updateMany({
+    where: { id: sub.id },
+    data: { status: "CANCELED", cancelAtPeriodEnd: false },
+  });
+  return true;
+}
+
+async function queueSubscriptionDisable(
+  sub: Pick<Subscription, "id" | "workspaceId" | "provider" | "providerRef">,
+  reason: string
+): Promise<void> {
+  if (sub.provider !== BILLING_PROVIDER) return;
+  const idempotencyKey = `billing-disable-${sub.id}-${sub.providerRef ?? "fallback"}`;
+  try {
+    await enqueue({
+      kind: "billing_disable_subscription",
+      idempotencyKey,
+      payload: { subscriptionId: sub.id, reason },
+      maxAttempts: 5,
+      timeoutMs: 120_000,
+    });
+  } catch (err) {
+    console.error(JSON.stringify({ level: "error", component: "billing", message: "Could not enqueue subscription disable", subscriptionId: sub.id, error: String(err) }));
+    await recordAudit({
+      actorId: null,
+      workspaceId: sub.workspaceId,
+      action: "BILLING_SUBSCRIPTION_DISABLE_QUEUE_FAILED",
+      targetType: "SUBSCRIPTION",
+      targetId: sub.id,
+      summary: `Could not queue Paystack disable for ${sub.providerRef ?? "fallback ref"} (${reason})`,
+    });
+  }
+}
+
 async function verifyTransaction(reference: string): Promise<PaystackTransaction> {
   return paystackRequest(`/transaction/verify/${encodeURIComponent(reference)}`, { method: "GET" }, parseTransaction);
+}
+
+async function retireSubscription(
+  sub: Pick<Subscription, "id" | "workspaceId" | "provider" | "providerRef">,
+  reason: string
+): Promise<void> {
+  await db.subscription
+    .updateMany({ where: { id: sub.id }, data: { status: "CANCELED", cancelAtPeriodEnd: false } })
+    .catch(() => undefined);
+  await queueSubscriptionDisable(sub, reason);
 }
 
 export async function verifyAndSettleCheckout(input: {
@@ -500,8 +779,14 @@ export async function verifyAndSettleCheckout(input: {
   }
 
   const tx = await verifyTransaction(input.reference);
-  if (tx.status === "failed") {
-    await db.billingCheckout.updateMany({ where: { id: checkout.id, status: { not: "SUCCEEDED" } }, data: { status: "FAILED", failureReason: "Paystack reported a failed payment." } });
+  if (tx.status === "failed" || tx.status === "reversed") {
+    await db.billingCheckout.updateMany({
+      where: { id: checkout.id, status: { not: "SUCCEEDED" } },
+      data: {
+        status: "FAILED",
+        failureReason: tx.status === "reversed" ? "Paystack reported a reversed payment." : "Paystack reported a failed payment.",
+      },
+    });
     return { status: "FAILED", settledNow: false, reference: checkout.reference, planCode: checkout.planCode, paidAt: null, note: noteFor("FAILED") };
   }
   if (tx.status === "abandoned") {
@@ -512,7 +797,11 @@ export async function verifyAndSettleCheckout(input: {
     return { status: "PENDING", settledNow: false, reference: checkout.reference, planCode: checkout.planCode, paidAt: null, note: noteFor("PENDING") };
   }
 
-  if (tx.reference !== checkout.reference || tx.amount !== checkout.amountSubunit || tx.currency !== checkout.currency) {
+  if (
+    tx.reference !== checkout.reference ||
+    tx.amount !== checkout.amountSubunit ||
+    tx.currency.toUpperCase() !== checkout.currency.toUpperCase()
+  ) {
     throw new ApiHttpError("VALIDATION_FAILED", "Paystack verification did not match this checkout.", false);
   }
   const metadata = tx.metadata;
@@ -522,12 +811,21 @@ export async function verifyAndSettleCheckout(input: {
 
   const plan = await db.plan.findFirst({ where: { code: checkout.planCode, active: true } });
   if (!plan) throw new ApiHttpError("NOT_FOUND", `Unknown plan: ${checkout.planCode}`, false);
+  if (tx.planCode && plan.paystackPlanCode && tx.planCode !== plan.paystackPlanCode) {
+    throw new ApiHttpError("VALIDATION_FAILED", "Paystack transaction plan did not match this checkout.", false);
+  }
   const paidAt = tx.paidAt ?? new Date();
   const paystackSub = plan.paystackPlanCode
     ? await findPaystackSubscription({ customerId: tx.customerId, customerCode: tx.customerCode, planCode: plan.paystackPlanCode })
     : null;
   const providerRef = paystackSub?.code ?? `checkout:${checkout.reference}`;
-  const periodEnd = paystackSub?.nextPaymentDate ?? new Date(paidAt.getTime() + FALLBACK_PERIOD_DAYS * 24 * 3600 * 1000);
+  const mappedRemote = paystackSub ? mapPaystackSubscriptionStatus(paystackSub.status) : null;
+  const fallbackEnd = new Date(paidAt.getTime() + FALLBACK_PERIOD_DAYS * 24 * 3600 * 1000);
+  const remoteEnd =
+    paystackSub?.nextPaymentDate && paystackSub.nextPaymentDate.getTime() > paidAt.getTime()
+      ? paystackSub.nextPaymentDate
+      : null;
+  const periodEnd = remoteEnd ?? fallbackEnd;
 
   const result = await withWorkspaceLock(checkout.workspaceId, async (txDb) => {
     const current = await txDb.billingCheckout.findUnique({ where: { id: checkout.id } });
@@ -539,6 +837,7 @@ export async function verifyAndSettleCheckout(input: {
         reference: current.reference,
         planCode: current.planCode,
         paidAt: current.paidAt?.toISOString() ?? null,
+        retired: [] as Array<Pick<Subscription, "id" | "workspaceId" | "provider" | "providerRef">>,
       };
     }
     await txDb.billingCheckout.update({
@@ -549,25 +848,61 @@ export async function verifyAndSettleCheckout(input: {
     const byRef = await txDb.subscription.findUnique({
       where: { provider_providerRef: { provider: BILLING_PROVIDER, providerRef } },
     });
-    const existing = byRef ?? await txDb.subscription.findFirst({
-      where: { workspaceId: checkout.workspaceId, provider: BILLING_PROVIDER },
-      orderBy: { createdAt: "desc" },
-    });
+    if (byRef && byRef.workspaceId !== checkout.workspaceId) {
+      throw new ApiHttpError("CONFLICT", "This Paystack subscription is already linked to another workspace.", false);
+    }
+    const fallback = byRef
+      ? null
+      : await txDb.subscription.findFirst({
+          where: {
+            workspaceId: checkout.workspaceId,
+            provider: BILLING_PROVIDER,
+            providerRef: { startsWith: "checkout:" },
+          },
+          orderBy: { createdAt: "desc" },
+        });
+    const target = byRef ?? fallback;
     const subData = {
       workspaceId: checkout.workspaceId,
       planId: plan.id,
-      status: "ACTIVE",
+      status: mappedRemote?.status ?? "ACTIVE",
       provider: BILLING_PROVIDER,
       providerRef,
       providerCustomerRef: tx.customerCode,
       providerCustomerId: tx.customerId,
       currentPeriodEnd: periodEnd,
-      cancelAtPeriodEnd: false,
+      cancelAtPeriodEnd: mappedRemote?.cancelAtPeriodEnd ?? false,
     };
-    if (existing) {
-      await txDb.subscription.update({ where: { id: existing.id }, data: subData });
-    } else {
-      await txDb.subscription.create({ data: subData });
+    const settled = target
+      ? await txDb.subscription.update({ where: { id: target.id }, data: subData })
+      : await txDb.subscription.create({ data: subData });
+
+    // A paid plan supersedes the free trial and legacy providers.
+    await txDb.subscription.updateMany({
+      where: {
+        workspaceId: checkout.workspaceId,
+        id: { not: settled.id },
+        OR: [
+          { provider: { in: ["usdc", "stripe"] }, status: { in: ["ACTIVE", "TRIALING"] } },
+          { provider: "none", status: "TRIALING" },
+        ],
+      },
+      data: { status: "CANCELED", cancelAtPeriodEnd: false },
+    });
+
+    const oldSubs = await txDb.subscription.findMany({
+      where: {
+        workspaceId: checkout.workspaceId,
+        provider: BILLING_PROVIDER,
+        id: { not: settled.id },
+        status: { in: ["ACTIVE", "TRIALING", "PAST_DUE"] },
+      },
+    });
+    if (oldSubs.length > 0) {
+      await txDb.subscription.updateMany({
+        where: { id: { in: oldSubs.map((s) => s.id) } },
+        data: { status: "CANCELED", cancelAtPeriodEnd: false },
+      });
     }
 
     await txDb.billingPayment.upsert({
@@ -605,10 +940,19 @@ export async function verifyAndSettleCheckout(input: {
       reference: current.reference,
       planCode: current.planCode,
       paidAt: paidAt.toISOString(),
+      retired: oldSubs.map((s) => ({
+        id: s.id,
+        workspaceId: s.workspaceId,
+        provider: s.provider,
+        providerRef: s.providerRef,
+      })),
     };
   });
 
   if (result.settledNow) {
+    for (const old of result.retired) {
+      await queueSubscriptionDisable(old, "plan-switch");
+    }
     await recordAudit({
       actorId: checkout.userId,
       workspaceId: checkout.workspaceId,
@@ -616,7 +960,12 @@ export async function verifyAndSettleCheckout(input: {
       targetType: "WORKSPACE",
       targetId: checkout.workspaceId,
       summary: `Paystack payment confirmed for ${checkout.planCode} (${tx.id})`,
-      metadata: { reference: checkout.reference, transactionId: tx.id, planCode: checkout.planCode },
+      metadata: {
+        reference: checkout.reference,
+        transactionId: tx.id,
+        planCode: checkout.planCode,
+        supersededSubscriptions: result.retired.map((s) => s.id),
+      },
     });
     await sendPaymentSucceededEmail({
       workspaceId: checkout.workspaceId,
@@ -634,7 +983,10 @@ export async function verifyAndSettleCheckout(input: {
     reference: result.reference,
     planCode: result.planCode,
     paidAt: result.paidAt,
-    note: noteFor("SUCCEEDED"),
+    note:
+      mappedRemote?.status === "PAST_DUE"
+        ? "Payment confirmed; Paystack reports the subscription needs attention."
+        : noteFor("SUCCEEDED"),
   };
 }
 
@@ -686,19 +1038,23 @@ export function verifyPaystackWebhook(
   nowSeconds = Math.floor(Date.now() / 1000)
 ): "signed" | "legacy" {
   const signed = headers.paystackSignature?.trim();
+  const legacy = headers.legacySignature?.trim();
   if (signed) {
     const secret = webhookSecret();
-    if (!secret) {
+    if (secret) {
+      if (!verifySignedHeader(rawBody, signed, secret, nowSeconds)) {
+        throw new ApiHttpError("UNAUTHENTICATED", "Webhook signature verification failed.", false);
+      }
+      return "signed";
+    }
+    // Deployments still using the legacy secret key only can verify the
+    // legacy header that Paystack sends alongside Paystack-Signature.
+    if (!legacy) {
       throw new ApiHttpError("CONFIGURATION_REQUIRED", "PAYSTACK_WEBHOOK_SECRET is required to verify Paystack-Signature.", false, {
         requiredEnv: ["PAYSTACK_WEBHOOK_SECRET"],
       });
     }
-    if (!verifySignedHeader(rawBody, signed, secret, nowSeconds)) {
-      throw new ApiHttpError("UNAUTHENTICATED", "Webhook signature verification failed.", false);
-    }
-    return "signed";
   }
-  const legacy = headers.legacySignature?.trim();
   if (legacy) {
     const secret = secretKey();
     if (!secret) {
@@ -733,34 +1089,119 @@ function parseWebhookPayload(rawBody: string): PaystackWebhookPayload {
 }
 
 function mapPaystackSubscriptionStatus(status: string): { status: string; cancelAtPeriodEnd: boolean } {
-  switch (status) {
+  switch (status.toLowerCase()) {
     case "active": return { status: "ACTIVE", cancelAtPeriodEnd: false };
     case "non-renewing":
     case "non_renewing": return { status: "ACTIVE", cancelAtPeriodEnd: true };
     case "attention":
     case "pending": return { status: "PAST_DUE", cancelAtPeriodEnd: false };
     case "cancelled":
-    case "complete": return { status: "CANCELED", cancelAtPeriodEnd: false };
+    case "canceled":
+    case "complete":
+    case "completed": return { status: "CANCELED", cancelAtPeriodEnd: false };
     default: return { status: "PAST_DUE", cancelAtPeriodEnd: false };
   }
 }
 
-async function findSubscriptionForEvent(data: Record<string, unknown>) {
-  const subObject = isRecord(data.subscription) ? data.subscription : null;
-  const code = (subObject ? stringField(subObject, "subscription_code") : null) ?? stringField(data, "subscription_code");
-  if (code) {
-    const byCode = await db.subscription.findUnique({ where: { provider_providerRef: { provider: BILLING_PROVIDER, providerRef: code } } });
-    if (byCode) return byCode;
+function eventWorkspaceId(data: Record<string, unknown>): string | null {
+  const metadata = parseMetadata(data.metadata);
+  if (metadata) {
+    const ws = stringField(metadata, "workspaceId");
+    if (ws) return ws;
   }
-  const customer = isRecord(data.customer) ? data.customer : null;
-  const customerCode = (customer ? stringField(customer, "customer_code") : null) ?? stringField(data, "customer_code");
-  if (customerCode) {
-    return db.subscription.findFirst({
-      where: { provider: BILLING_PROVIDER, providerCustomerRef: customerCode },
-      orderBy: { createdAt: "desc" },
-    });
+  const transaction = isRecord(data.transaction) ? data.transaction : null;
+  if (transaction) {
+    const txMeta = parseMetadata(transaction.metadata);
+    if (txMeta) {
+      const ws = stringField(txMeta, "workspaceId");
+      if (ws) return ws;
+    }
   }
   return null;
+}
+
+function eventPlanCode(data: Record<string, unknown>): string | null {
+  const plan = isRecord(data.plan) ? data.plan : null;
+  const planObject = isRecord(data.plan_object) ? data.plan_object : null;
+  const transaction = isRecord(data.transaction) ? data.transaction : null;
+  return (
+    (plan ? stringField(plan, "plan_code") : null) ??
+    (planObject ? stringField(planObject, "plan_code") : null) ??
+    stringField(data, "plan_code") ??
+    (typeof data.plan === "string" ? data.plan : null) ??
+    (transaction ? stringField(transaction, "plan") : null)
+  );
+}
+
+async function findSubscriptionForEvent(
+  data: Record<string, unknown>,
+  opts: {
+    customerCode?: string | null;
+    customerId?: string | null;
+    planCode?: string | null;
+    workspaceId?: string | null;
+  } = {}
+) {
+  const subObject = isRecord(data.subscription) ? data.subscription : null;
+  const code = (subObject ? stringField(subObject, "subscription_code") : null) ?? stringField(data, "subscription_code");
+  const workspaceId = opts.workspaceId ?? eventWorkspaceId(data);
+  if (code) {
+    const byCode = await db.subscription.findUnique({ where: { provider_providerRef: { provider: BILLING_PROVIDER, providerRef: code } } });
+    if (byCode) {
+      if (workspaceId && byCode.workspaceId !== workspaceId) return null;
+      return byCode;
+    }
+  }
+
+  const customer = isRecord(data.customer) ? data.customer : null;
+  const customerCode =
+    opts.customerCode ??
+    (customer ? stringField(customer, "customer_code") : null) ??
+    stringField(data, "customer_code");
+  const customerId =
+    opts.customerId ??
+    (customer && numberField(customer, "id") !== null ? String(numberField(customer, "id")) : null);
+  const planCode = opts.planCode ?? eventPlanCode(data);
+
+  const plan = planCode ? await db.plan.findFirst({ where: { paystackPlanCode: planCode, active: true }, select: { id: true } }) : null;
+
+  if (workspaceId) {
+    const rows = await db.subscription.findMany({
+      where: {
+        workspaceId,
+        provider: BILLING_PROVIDER,
+        ...(plan ? { planId: plan.id } : {}),
+      },
+      orderBy: { createdAt: "desc" },
+      take: 5,
+    });
+    const matched = rows.find((row) => {
+      if (!customerCode && !customerId) return true;
+      return (
+        (!!customerCode && row.providerCustomerRef === customerCode) ||
+        (!!customerId && row.providerCustomerId === customerId)
+      );
+    });
+    if (matched) return matched;
+  }
+
+  if (!customerCode && !customerId) return null;
+  const candidates = await db.subscription.findMany({
+    where: {
+      provider: BILLING_PROVIDER,
+      ...(plan ? { planId: plan.id } : {}),
+      OR: [
+        ...(customerCode ? [{ providerCustomerRef: customerCode }] : []),
+        ...(customerId ? [{ providerCustomerId: customerId }] : []),
+      ],
+    },
+    orderBy: { createdAt: "desc" },
+    take: 10,
+  });
+  const workspaces = new Set(candidates.map((c) => c.workspaceId));
+  // Never guess between workspaces that share the same Paystack customer.
+  if (workspaces.size !== 1) return null;
+  return candidates[0] ?? null;
 }
 
 async function findPaymentForEvent(data: Record<string, unknown>) {
@@ -773,11 +1214,13 @@ async function findPaymentForEvent(data: Record<string, unknown>) {
     if (id !== null) candidates.push(String(id));
   }
   const directRef = stringField(data, "reference");
-  const directId = numberField(data, "id");
+  const transactionRef = stringField(data, "transaction_reference");
+  const transactionId = numberField(data, "transaction_id");
   if (directRef) candidates.push(directRef);
-  if (directId !== null) candidates.push(String(directId));
+  if (transactionRef) candidates.push(transactionRef);
+  if (transactionId !== null) candidates.push(String(transactionId));
   if (typeof data.transaction === "string") candidates.push(data.transaction);
-  for (const candidate of candidates) {
+  for (const candidate of [...new Set(candidates)]) {
     const byRef = await db.billingPayment.findUnique({ where: { providerRef: candidate } });
     if (byRef) return byRef;
     const byReference = await db.billingPayment.findFirst({ where: { reference: candidate }, orderBy: { createdAt: "desc" } });
@@ -789,19 +1232,24 @@ async function findPaymentForEvent(data: Record<string, unknown>) {
 async function syncSubscriptionFromRemote(sub: {
   id: string;
   workspaceId: string;
+  planId: string;
   providerRef: string | null;
   providerCustomerId: string | null;
   providerCustomerRef: string | null;
   currentPeriodEnd: Date | null;
 }): Promise<boolean> {
+  const localPlan = await db.plan.findUnique({ where: { id: sub.planId }, select: { paystackPlanCode: true } });
   let code = sub.providerRef && !sub.providerRef.startsWith("checkout:") ? sub.providerRef : null;
   if (!code) {
-    const list = await paystackRequest(
-      sub.providerCustomerId ? `/subscription?customer=${encodeURIComponent(sub.providerCustomerId)}&perPage=50` : "/subscription?perPage=100",
-      { method: "GET" },
-      parseSubscriptionList
+    if (!sub.providerCustomerId && !sub.providerCustomerRef) return false;
+    const list = await listRemoteSubscriptions(sub.providerCustomerId);
+    const matches = list.filter(
+      (s) =>
+        activeSubscriptionStatus(s.status) &&
+        customerMatches(s, { customerCode: sub.providerCustomerRef, customerId: sub.providerCustomerId }) &&
+        (!localPlan?.paystackPlanCode || s.planCode === localPlan.paystackPlanCode)
     );
-    const match = list.find((s) => !sub.providerCustomerRef || s.customerCode === sub.providerCustomerRef) ?? list[0] ?? null;
+    const match = sortNewestSubscription(matches)[0] ?? null;
     if (!match) return false;
     code = match.code;
     const mapped = mapPaystackSubscriptionStatus(match.status);
@@ -821,7 +1269,7 @@ async function syncSubscriptionFromRemote(sub: {
     return true;
   }
 
-  const remote = await paystackRequest(`/subscription/${encodeURIComponent(code)}`, { method: "GET" }, parseSubscription);
+  const remote = await fetchPaystackSubscription(code);
   const mapped = mapPaystackSubscriptionStatus(remote.status);
   const plan = remote.planCode ? await db.plan.findFirst({ where: { paystackPlanCode: remote.planCode, active: true } }) : null;
   await db.subscription.update({
@@ -850,112 +1298,217 @@ export async function syncPaystackSubscription(subscriptionId: string): Promise<
   }
 }
 
+async function recordRenewalPayment(subscription: Subscription, tx: PaystackTransaction, planCode: string): Promise<boolean> {
+  const paidAt = tx.paidAt ?? new Date();
+  const existing = await db.billingPayment.findUnique({ where: { providerRef: tx.id } });
+  if (!existing) {
+    await db.billingPayment.create({
+      data: {
+        workspaceId: subscription.workspaceId,
+        provider: BILLING_PROVIDER,
+        providerRef: tx.id,
+        reference: tx.reference,
+        planCode,
+        amountSubunit: tx.amount,
+        currency: tx.currency,
+        status: "SUCCEEDED",
+        channel: tx.channel,
+        receiptNumber: tx.receiptNumber,
+        paidAt,
+      },
+    });
+    return true;
+  }
+  if (existing.status === "FAILED") {
+    await db.billingPayment.update({
+      where: { id: existing.id },
+      data: {
+        planCode,
+        amountSubunit: tx.amount,
+        currency: tx.currency,
+        status: "SUCCEEDED",
+        paidAt,
+      },
+    });
+    return true;
+  }
+  // Never overwrite a refunded/disputed payment with a replayed charge event.
+  return false;
+}
+
 async function handleChargeSuccess(data: Record<string, unknown>): Promise<"processed" | "skipped"> {
   const reference = stringField(data, "reference");
   if (!reference) return "skipped";
   const checkout = await db.billingCheckout.findUnique({ where: { reference } });
   if (checkout) {
-    await verifyAndSettleCheckout({ workspaceId: checkout.workspaceId, reference });
+    const settled = await verifyAndSettleCheckout({ workspaceId: checkout.workspaceId, reference });
+    if (settled.status === "PENDING") {
+      throw new ApiHttpError("PROVIDER_UNAVAILABLE", "Paystack verification is still pending; retry shortly.", true);
+    }
     return "processed";
   }
 
-  const subscription = await findSubscriptionForEvent(data);
-  if (!subscription) return "skipped";
   const tx = await verifyTransaction(reference);
-  if (tx.status !== "success" || tx.currency !== PAYSTACK_CURRENCY) return "skipped";
+  if (tx.status !== "success") {
+    if (["pending", "ongoing", "processing", "queued"].includes(tx.status)) {
+      throw new ApiHttpError("PROVIDER_UNAVAILABLE", "Paystack verification is still pending; retry shortly.", true);
+    }
+    return "skipped";
+  }
+  if (tx.currency.toUpperCase() !== PAYSTACK_CURRENCY || tx.amount <= 0) return "skipped";
+
+  const metadata = tx.metadata;
+  const workspaceId = eventWorkspaceId(data) ?? (metadata ? stringField(metadata, "workspaceId") : null);
+  const planCode = tx.planCode ?? (metadata ? stringField(metadata, "planCode") : null);
+  const subscription = await findSubscriptionForEvent(data, {
+    customerCode: tx.customerCode,
+    customerId: tx.customerId,
+    planCode,
+    workspaceId,
+  });
+  if (!subscription) return "skipped";
+  if (
+    (subscription.providerCustomerRef && tx.customerCode && subscription.providerCustomerRef !== tx.customerCode) ||
+    (!subscription.providerCustomerRef && subscription.providerCustomerId && tx.customerId && subscription.providerCustomerId !== tx.customerId)
+  ) {
+    return "skipped";
+  }
   const plan = await db.plan.findUnique({ where: { id: subscription.planId } });
   if (!plan) return "skipped";
-  if (plan.monthlyPriceMicros > 0 && tx.amount !== usdMicrosToPaystackAmount(plan.monthlyPriceMicros)) {
-    throw new ApiHttpError("VALIDATION_FAILED", "Renewal payment amount did not match the subscription plan.", false);
+
+  const paidAt = tx.paidAt ?? new Date();
+  const fallbackEnd = new Date(paidAt.getTime() + FALLBACK_PERIOD_DAYS * 24 * 3600 * 1000);
+
+  // A late charge for a canceled/superseded subscription must never revive it
+  // or override a newer plan. Keep the payment ledger honest, but do not grant
+  // entitlements or send a "renewed" email.
+  const newer = subscription.status !== "CANCELED"
+    ? await db.subscription.findFirst({
+        where: {
+          workspaceId: subscription.workspaceId,
+          provider: BILLING_PROVIDER,
+          id: { not: subscription.id },
+          status: "ACTIVE",
+          createdAt: { gt: subscription.createdAt },
+        },
+        select: { id: true },
+      })
+    : null;
+  if (subscription.status === "CANCELED" || newer) {
+    if (subscription.status !== "CANCELED") {
+      await retireSubscription(subscription, "superseded-charge");
+    } else {
+      await queueSubscriptionDisable(subscription, "late-charge");
+    }
+    const recorded = await recordRenewalPayment(subscription, tx, plan.code);
+    if (recorded) {
+      await recordAudit({
+        actorId: null,
+        workspaceId: subscription.workspaceId,
+        action: "BILLING_RENEWAL_IGNORED",
+        targetType: "SUBSCRIPTION",
+        targetId: subscription.id,
+        summary: `Paystack charge ${tx.reference} received for an inactive/superseded subscription`,
+        metadata: { transactionId: tx.id, reference: tx.reference, status: subscription.status, supersededBy: newer?.id ?? null },
+      });
+    }
+    return "processed";
   }
+
+  const nextPeriodEnd =
+    subscription.currentPeriodEnd && subscription.currentPeriodEnd.getTime() > fallbackEnd.getTime()
+      ? subscription.currentPeriodEnd
+      : fallbackEnd;
   await db.subscription.update({
     where: { id: subscription.id },
     data: {
       status: "ACTIVE",
-      cancelAtPeriodEnd: false,
       providerCustomerRef: tx.customerCode ?? subscription.providerCustomerRef,
       providerCustomerId: tx.customerId ?? subscription.providerCustomerId,
+      currentPeriodEnd: nextPeriodEnd,
     },
   });
-  await syncPaystackSubscription(subscription.id).catch(() => ({ synced: false }));
-  await db.billingPayment.upsert({
-    where: { providerRef: tx.id },
-    create: {
+  const newlyRecorded = await recordRenewalPayment(subscription, tx, plan.code);
+
+  // Best-effort authoritative sync; the fallback period above already keeps
+  // the subscription valid if Paystack is briefly unavailable.
+  let periodEnd = nextPeriodEnd;
+  try {
+    const synced = await syncPaystackSubscription(subscription.id);
+    if (synced.synced) {
+      const refreshed = await db.subscription.findUnique({ where: { id: subscription.id }, select: { currentPeriodEnd: true } });
+      if (refreshed?.currentPeriodEnd) periodEnd = refreshed.currentPeriodEnd;
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ level: "warn", component: "billing", message: "Renewal sync deferred", subscriptionId: subscription.id, error: String(err) }));
+  }
+
+  if (newlyRecorded) {
+    await sendPaymentSucceededEmail({
       workspaceId: subscription.workspaceId,
-      provider: BILLING_PROVIDER,
-      providerRef: tx.id,
+      planName: plan.name,
+      amountSubunit: tx.amount,
+      currency: tx.currency,
       reference: tx.reference,
-      planCode: plan.code,
-      amountSubunit: tx.amount,
-      currency: tx.currency,
-      status: "SUCCEEDED",
-      channel: tx.channel,
-      receiptNumber: tx.receiptNumber,
-      paidAt: tx.paidAt ?? new Date(),
-    },
-    update: {
-      planCode: plan.code,
-      amountSubunit: tx.amount,
-      currency: tx.currency,
-      status: "SUCCEEDED",
-      paidAt: tx.paidAt ?? new Date(),
-    },
-  });
-  await sendPaymentSucceededEmail({
-    workspaceId: subscription.workspaceId,
-    planName: plan.name,
-    amountSubunit: tx.amount,
-    currency: tx.currency,
-    reference: tx.reference,
-  });
-  await recordAudit({
-    actorId: null,
-    workspaceId: subscription.workspaceId,
-    action: "BILLING_RENEWAL_CONFIRMED",
-    targetType: "SUBSCRIPTION",
-    targetId: subscription.id,
-    summary: `Paystack renewal ${tx.reference} confirmed for ${plan.code}`,
-    metadata: { transactionId: tx.id, reference: tx.reference },
-  });
+      periodEnd: periodEnd.toISOString().slice(0, 10),
+    });
+    await recordAudit({
+      actorId: null,
+      workspaceId: subscription.workspaceId,
+      action: "BILLING_RENEWAL_CONFIRMED",
+      targetType: "SUBSCRIPTION",
+      targetId: subscription.id,
+      summary: `Paystack renewal ${tx.reference} confirmed for ${plan.code}`,
+      metadata: { transactionId: tx.id, reference: tx.reference },
+    });
+  }
   return "processed";
 }
 
 async function handleSubscriptionCreate(data: Record<string, unknown>): Promise<"processed" | "skipped"> {
-  const customer = isRecord(data.customer) ? data.customer : null;
-  const customerCode = customer ? stringField(customer, "customer_code") : null;
-  if (!customerCode) return "skipped";
-  const fallback = await db.subscription.findFirst({
-    where: { provider: BILLING_PROVIDER, providerCustomerRef: customerCode },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!fallback) return "skipped";
   const remote = parseSubscription(data);
+  if (!remote.customerCode) return "skipped";
   const mapped = mapPaystackSubscriptionStatus(remote.status);
   const plan = remote.planCode ? await db.plan.findFirst({ where: { paystackPlanCode: remote.planCode, active: true } }) : null;
+
   const existingByCode = await db.subscription.findUnique({
     where: { provider_providerRef: { provider: BILLING_PROVIDER, providerRef: remote.code } },
   });
-  if (existingByCode && existingByCode.id !== fallback.id) {
+  if (existingByCode) {
     await db.subscription.update({
       where: { id: existingByCode.id },
       data: {
-        workspaceId: fallback.workspaceId,
-        planId: plan?.id ?? fallback.planId,
+        ...(plan ? { planId: plan.id } : {}),
         status: mapped.status,
         cancelAtPeriodEnd: mapped.cancelAtPeriodEnd,
-        currentPeriodEnd: remote.nextPaymentDate ?? fallback.currentPeriodEnd,
-        providerCustomerRef: remote.customerCode ?? customerCode,
-        providerCustomerId: remote.customerId ?? fallback.providerCustomerId,
+        currentPeriodEnd: remote.nextPaymentDate ?? existingByCode.currentPeriodEnd,
+        providerCustomerRef: remote.customerCode ?? existingByCode.providerCustomerRef,
+        providerCustomerId: remote.customerId ?? existingByCode.providerCustomerId,
       },
     });
-    await db.subscription.delete({ where: { id: fallback.id } });
     return "processed";
   }
+
+  // Only link a subscription to a local fallback row that has no real remote
+  // code yet. Never overwrite an active older subscription (plan switch
+  // double-billing bug) or reassign across workspaces.
+  const fallbacks = await db.subscription.findMany({
+    where: {
+      provider: BILLING_PROVIDER,
+      providerCustomerRef: remote.customerCode,
+      OR: [{ providerRef: null }, { providerRef: { startsWith: "checkout:" } }],
+    },
+    orderBy: { createdAt: "desc" },
+    take: 5,
+  });
+  const workspaces = new Set(fallbacks.map((f) => f.workspaceId));
+  if (fallbacks.length === 0 || workspaces.size !== 1) return "skipped";
+  const fallback = fallbacks[0];
   await db.subscription.update({
     where: { id: fallback.id },
     data: {
       providerRef: remote.code,
-      providerCustomerRef: remote.customerCode ?? customerCode,
+      providerCustomerRef: remote.customerCode,
       providerCustomerId: remote.customerId ?? fallback.providerCustomerId,
       ...(plan ? { planId: plan.id } : {}),
       status: mapped.status,
@@ -966,31 +1519,84 @@ async function handleSubscriptionCreate(data: Record<string, unknown>): Promise<
   return "processed";
 }
 
+async function cancelLatestSubscriptionForPayment(
+  payment: { id: string; workspaceId: string; planCode: string; paidAt: Date | null; createdAt: Date },
+  reason: string
+): Promise<Subscription | null> {
+  const referenceTime = payment.paidAt ?? payment.createdAt;
+  const later = await db.billingPayment.count({
+    where: {
+      workspaceId: payment.workspaceId,
+      id: { not: payment.id },
+      status: { in: ["SUCCEEDED", "DISPUTED"] },
+      OR: [
+        { paidAt: { gt: referenceTime } },
+        { paidAt: null, createdAt: { gt: referenceTime } },
+      ],
+    },
+  });
+  if (later > 0) return null;
+  const sub = await db.subscription.findFirst({
+    where: { workspaceId: payment.workspaceId },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!sub) return null;
+  if (sub.status === "CANCELED") {
+    await queueSubscriptionDisable(sub, reason);
+    return null;
+  }
+  if (!["ACTIVE", "TRIALING", "PAST_DUE"].includes(sub.status)) return null;
+  const plan = await db.plan.findUnique({ where: { id: sub.planId } });
+  if (plan && plan.code !== payment.planCode) return null;
+  await retireSubscription(sub, reason);
+  await sendSubscriptionCanceledEmail({ workspaceId: sub.workspaceId, planName: plan?.name ?? payment.planCode });
+  return sub;
+}
+
 async function handleRefund(data: Record<string, unknown>): Promise<"processed" | "skipped"> {
   const payment = await findPaymentForEvent(data);
   if (!payment) return "skipped";
-  const refundedAt = parseDate(data.refunded_at) ?? new Date();
-  const amount = numberField(data, "amount");
-  const fullRefund = amount === null || amount >= payment.amountSubunit;
+  if (payment.status === "REFUNDED") return "processed";
+
+  const transaction = isRecord(data.transaction) ? data.transaction : null;
+  const currency =
+    stringField(data, "currency") ??
+    (transaction ? stringField(transaction, "currency") : null);
+  if (currency && currency.toUpperCase() !== payment.currency.toUpperCase()) return "skipped";
+
+  const refundedAt = parseDate(data.refunded_at) ?? parseDate(data.refundedAt) ?? new Date();
+  const amount =
+    numberField(data, "deducted_amount") ??
+    numberField(data, "amount") ??
+    (transaction ? numberField(transaction, "amount") : null);
+  const explicitFull =
+    typeof data.fully_deducted === "boolean"
+      ? data.fully_deducted
+      : typeof data.fullyDeducted === "boolean"
+        ? data.fullyDeducted
+        : null;
+  const previouslyRefunded = payment.refundedAmountSubunit ?? 0;
+  const delta = amount ?? Math.max(0, payment.amountSubunit - previouslyRefunded);
+  const cumulativeRefunded = Math.min(payment.amountSubunit, previouslyRefunded + Math.max(0, delta));
+  const fullRefund = explicitFull === true || cumulativeRefunded >= payment.amountSubunit;
+  const finalRefunded = fullRefund ? payment.amountSubunit : cumulativeRefunded;
+  const status = fullRefund ? "REFUNDED" : "PARTIALLY_REFUNDED";
+
   await db.billingPayment.update({
     where: { id: payment.id },
-    data: { status: "REFUNDED", refundedAt },
+    data: {
+      status,
+      refundedAmountSubunit: finalRefunded,
+      refundedAt: fullRefund ? refundedAt : payment.refundedAt ?? refundedAt,
+    },
   });
   if (fullRefund) {
-    const sub = await db.subscription.findFirst({
-      where: { workspaceId: payment.workspaceId, provider: BILLING_PROVIDER },
-      orderBy: { createdAt: "desc" },
-    });
-    if (sub) {
-      await db.subscription.update({ where: { id: sub.id }, data: { status: "CANCELED", cancelAtPeriodEnd: false } });
-      const plan = await db.plan.findUnique({ where: { id: sub.planId } });
-      await sendSubscriptionCanceledEmail({ workspaceId: sub.workspaceId, planName: plan?.name ?? "paid" });
-    }
+    await cancelLatestSubscriptionForPayment(payment, "refund");
   }
   await sendRefundProcessedEmail({
     workspaceId: payment.workspaceId,
     planName: payment.planCode,
-    amountSubunit: amount ?? payment.amountSubunit,
+    amountSubunit: Math.max(0, delta),
     currency: payment.currency,
     reference: payment.reference,
   });
@@ -1000,8 +1606,28 @@ async function handleRefund(data: Record<string, unknown>): Promise<"processed" 
     action: "BILLING_REFUND_PROCESSED",
     targetType: "BILLING_PAYMENT",
     targetId: payment.id,
-    summary: `Refund processed for ${payment.planCode} (${payment.reference})`,
-    metadata: { amount: amount ?? payment.amountSubunit, fullRefund },
+    summary: `${fullRefund ? "Refund" : "Partial refund"} processed for ${payment.planCode} (${payment.reference})`,
+    metadata: { amount: Math.max(0, delta), cumulativeRefunded: finalRefunded, fullRefund, status },
+  });
+  return "processed";
+}
+
+async function handleRefundFailed(data: Record<string, unknown>): Promise<"processed" | "skipped"> {
+  const payment = await findPaymentForEvent(data);
+  if (!payment) return "skipped";
+  await recordAudit({
+    actorId: null,
+    workspaceId: payment.workspaceId,
+    action: "BILLING_REFUND_FAILED",
+    targetType: "BILLING_PAYMENT",
+    targetId: payment.id,
+    summary: `Paystack refund failed for ${payment.planCode} (${payment.reference})`,
+    metadata: { refundId: data.id ?? null },
+  });
+  await sendRefundFailedEmail({
+    workspaceId: payment.workspaceId,
+    planName: payment.planCode,
+    reference: payment.reference,
   });
   return "processed";
 }
@@ -1021,50 +1647,88 @@ async function dispatchWebhookEvent(event: string, data: Record<string, unknown>
     case "subscription.disable": {
       const sub = await findSubscriptionForEvent(data);
       if (!sub) return "skipped";
+      const wasCanceled = sub.status === "CANCELED";
       await db.subscription.update({ where: { id: sub.id }, data: { status: "CANCELED", cancelAtPeriodEnd: false } });
-      const plan = await db.plan.findUnique({ where: { id: sub.planId } });
-      await sendSubscriptionCanceledEmail({ workspaceId: sub.workspaceId, planName: plan?.name ?? "paid" });
+      if (!wasCanceled) {
+        const plan = await db.plan.findUnique({ where: { id: sub.planId } });
+        await sendSubscriptionCanceledEmail({ workspaceId: sub.workspaceId, planName: plan?.name ?? "paid" });
+      }
       return "processed";
     }
     case "invoice.payment_failed": {
       const sub = await findSubscriptionForEvent(data);
       if (!sub) return "skipped";
+      const wasPastDue = sub.status === "PAST_DUE";
       await db.subscription.update({ where: { id: sub.id }, data: { status: "PAST_DUE" } });
-      const plan = await db.plan.findUnique({ where: { id: sub.planId } });
-      await sendPaymentFailedEmail({ workspaceId: sub.workspaceId, planName: plan?.name ?? "paid" });
+      if (!wasPastDue) {
+        const plan = await db.plan.findUnique({ where: { id: sub.planId } });
+        await sendPaymentFailedEmail({ workspaceId: sub.workspaceId, planName: plan?.name ?? "paid" });
+      }
       return "processed";
     }
     case "invoice.update": {
       const sub = await findSubscriptionForEvent(data);
       if (!sub) return "skipped";
-      const synced = await syncPaystackSubscription(sub.id).catch(() => ({ synced: false }));
+      // Retryable provider failures must propagate so Paystack retries.
+      const synced = await syncPaystackSubscription(sub.id);
       return synced.synced ? "processed" : "skipped";
     }
     case "invoice.create": {
+      const sub = await findSubscriptionForEvent(data);
       await recordAudit({
         actorId: null,
+        workspaceId: sub?.workspaceId ?? null,
         action: "BILLING_INVOICE_CREATED",
         targetType: "SUBSCRIPTION",
-        targetId: stringField(data, "invoice_code") ?? "unknown",
+        targetId: stringField(data, "invoice_code") ?? sub?.id ?? "unknown",
         summary: "Paystack invoice created for upcoming renewal",
       });
       return "processed";
     }
     case "refund.processed":
       return handleRefund(data);
+    case "refund.failed":
+      return handleRefundFailed(data);
+    case "charge.dispute.remind": {
+      const payment = await findPaymentForEvent(data);
+      if (!payment) return "skipped";
+      await recordAudit({
+        actorId: null,
+        workspaceId: payment.workspaceId,
+        action: "BILLING_DISPUTE_REMINDER",
+        targetType: "BILLING_PAYMENT",
+        targetId: payment.id,
+        summary: `Paystack dispute reminder for ${payment.reference}`,
+        metadata: { dueAt: data.due_at ?? data.dueAt ?? null },
+      });
+      return "processed";
+    }
     case "charge.dispute.create":
     case "charge.dispute.resolve": {
       const payment = await findPaymentForEvent(data);
       if (!payment) return "skipped";
       const resolved = event === "charge.dispute.resolve";
-      await db.billingPayment.update({ where: { id: payment.id }, data: { status: resolved ? "SUCCEEDED" : "DISPUTED" } });
+      const transaction = isRecord(data.transaction) ? data.transaction : null;
+      const txStatus = transaction ? (stringField(transaction, "status") ?? "").toLowerCase() : "";
+      const resolution = `${stringField(data, "resolution") ?? ""} ${stringField(data, "status") ?? ""}`.toLowerCase();
+      const lost = resolved && (/accept|refund|lost|chargeback|reversed/.test(resolution) || txStatus === "reversed");
+      await db.billingPayment.update({
+        where: { id: payment.id },
+        data: lost
+          ? { status: "REFUNDED", refundedAt: parseDate(data.updated_at) ?? new Date() }
+          : { status: resolved ? "SUCCEEDED" : "DISPUTED" },
+      });
+      if (lost) {
+        await cancelLatestSubscriptionForPayment(payment, "dispute-lost");
+      }
       await recordAudit({
         actorId: null,
         workspaceId: payment.workspaceId,
         action: resolved ? "BILLING_DISPUTE_RESOLVED" : "BILLING_DISPUTE_OPENED",
         targetType: "BILLING_PAYMENT",
         targetId: payment.id,
-        summary: `Paystack dispute ${resolved ? "resolved" : "opened"} for ${payment.reference}`,
+        summary: `Paystack dispute ${resolved ? (lost ? "lost" : "resolved") : "opened"} for ${payment.reference}`,
+        metadata: { resolution: resolution.trim() || null, lost },
       });
       return "processed";
     }
@@ -1078,6 +1742,48 @@ export interface WebhookOutcome {
   outcome: "processed" | "duplicate" | "skipped";
 }
 
+const WEBHOOK_PROCESSING_STALE_MS = 2 * 60 * 1000;
+
+async function claimWebhookEvent(eventId: string, type: string, rawBody: string): Promise<"claimed" | "duplicate"> {
+  try {
+    await db.billingWebhookEvent.create({
+      data: { eventId, type, payloadJson: rawBody, status: "PROCESSING" },
+    });
+    return "claimed";
+  } catch (err) {
+    if (!isUniqueError(err)) throw err;
+  }
+
+  const existing = await db.billingWebhookEvent.findUnique({ where: { eventId } });
+  if (!existing) {
+    await db.billingWebhookEvent.create({
+      data: { eventId, type, payloadJson: rawBody, status: "PROCESSING" },
+    });
+    return "claimed";
+  }
+  if (existing.status === "FAILED" && existing.error?.startsWith("TRANSIENT:")) {
+    await db.billingWebhookEvent.deleteMany({ where: { eventId, status: "FAILED" } });
+    await db.billingWebhookEvent.create({
+      data: { eventId, type, payloadJson: rawBody, status: "PROCESSING" },
+    });
+    return "claimed";
+  }
+  if (existing.status === "PROCESSING") {
+    if (existing.createdAt.getTime() < Date.now() - WEBHOOK_PROCESSING_STALE_MS) {
+      const reclaimed = await db.billingWebhookEvent.deleteMany({ where: { eventId, status: "PROCESSING" } });
+      if (reclaimed.count === 1) {
+        await db.billingWebhookEvent.create({
+          data: { eventId, type, payloadJson: rawBody, status: "PROCESSING" },
+        });
+        return "claimed";
+      }
+    } else {
+      throw new ApiHttpError("PROVIDER_UNAVAILABLE", "Webhook event is already being processed; retry shortly.", true);
+    }
+  }
+  return "duplicate";
+}
+
 /** Verifies, claims and processes one Paystack webhook delivery. */
 export async function processPaystackWebhook(rawBody: string, headers: WebhookHeaders): Promise<WebhookOutcome> {
   verifyPaystackWebhook(rawBody, headers);
@@ -1085,37 +1791,23 @@ export async function processPaystackWebhook(rawBody: string, headers: WebhookHe
   const digest = createHmac("sha256", "paystack-webhook-event").update(rawBody).digest("hex");
   const eventId = `paystack:${payload.event}:${digest}`;
 
-  try {
-    await db.billingWebhookEvent.create({
-      data: { eventId, type: payload.event, payloadJson: rawBody, status: "PROCESSED" },
-    });
-  } catch (err) {
-    if (!isUniqueError(err)) throw err;
-    const existing = await db.billingWebhookEvent.findUnique({ where: { eventId } });
-    if (existing?.status === "FAILED" && existing.error?.startsWith("TRANSIENT:")) {
-      await db.billingWebhookEvent.delete({ where: { eventId } });
-      await db.billingWebhookEvent.create({
-        data: { eventId, type: payload.event, payloadJson: rawBody, status: "PROCESSED" },
-      });
-    } else {
-      return { eventId, outcome: "duplicate" };
-    }
-  }
+  const claimed = await claimWebhookEvent(eventId, payload.event, rawBody);
+  if (claimed === "duplicate") return { eventId, outcome: "duplicate" };
 
   try {
     const outcome = await dispatchWebhookEvent(payload.event, payload.data);
-    if (outcome === "skipped") {
-      await db.billingWebhookEvent.update({ where: { eventId }, data: { status: "SKIPPED" } }).catch(() => undefined);
-    }
+    await db.billingWebhookEvent
+      .update({ where: { eventId }, data: { status: outcome === "skipped" ? "SKIPPED" : "PROCESSED", error: null } })
+      .catch(() => undefined);
     return { eventId, outcome };
   } catch (err) {
-    if (err instanceof ApiHttpError) {
+    if (err instanceof ApiHttpError && !err.retryable) {
       await db.billingWebhookEvent
         .update({ where: { eventId }, data: { status: "FAILED", error: `PERMANENT: ${err.message}` } })
         .catch(() => undefined);
       return { eventId, outcome: "skipped" };
     }
-    await db.billingWebhookEvent.delete({ where: { eventId } }).catch(() => undefined);
+    await db.billingWebhookEvent.deleteMany({ where: { eventId, status: "PROCESSING" } }).catch(() => undefined);
     throw new Error(`TRANSIENT: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -1124,10 +1816,17 @@ export async function processPaystackWebhook(rawBody: string, headers: WebhookHe
 
 export async function createManageLink(workspaceId: string): Promise<{ url: string }> {
   let sub = await db.subscription.findFirst({
-    where: { workspaceId, provider: BILLING_PROVIDER },
+    where: { workspaceId, provider: BILLING_PROVIDER, status: { in: ["ACTIVE", "PAST_DUE"] } },
     orderBy: { createdAt: "desc" },
   });
-  if (!sub) throw new ApiHttpError("NOT_FOUND", "No Paystack subscription exists for this workspace yet.", false);
+  if (!sub) {
+    const latest = await db.subscription.findFirst({
+      where: { workspaceId, provider: BILLING_PROVIDER },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!latest) throw new ApiHttpError("NOT_FOUND", "No Paystack subscription exists for this workspace yet.", false);
+    throw new ApiHttpError("CONFLICT", "This subscription is no longer active; start a new plan from Settings → Billing.", false);
+  }
   if (sub.providerRef?.startsWith("checkout:")) {
     const synced = await syncPaystackSubscription(sub.id);
     if (synced.synced) {
@@ -1136,6 +1835,9 @@ export async function createManageLink(workspaceId: string): Promise<{ url: stri
   }
   if (!sub?.providerRef || sub.providerRef.startsWith("checkout:")) {
     throw new ApiHttpError("CONFLICT", "Subscription is still synchronizing; retry shortly.", true);
+  }
+  if (sub.status === "CANCELED") {
+    throw new ApiHttpError("CONFLICT", "This subscription is no longer active; start a new plan from Settings → Billing.", false);
   }
   const link = await paystackRequest(`/subscription/${encodeURIComponent(sub.providerRef)}/manage/link`, { method: "GET" }, parseManageLink);
   return { url: link };
@@ -1160,13 +1862,22 @@ export async function listWorkspacePayments(workspaceId: string, take = 50) {
     receiptNumber: p.receiptNumber,
     paidAt: p.paidAt?.toISOString() ?? null,
     refundedAt: p.refundedAt?.toISOString() ?? null,
+    refundedAmountSubunit: p.refundedAmountSubunit ?? 0,
     createdAt: p.createdAt.toISOString(),
   }));
 }
 
 export async function getWorkspaceSubscription(workspaceId: string) {
+  const now = new Date();
   const sub = await db.subscription.findFirst({
-    where: { workspaceId },
+    where: {
+      workspaceId,
+      OR: [
+        { status: { in: ["ACTIVE", "TRIALING"] }, OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { gte: now } }] },
+        { status: "PAST_DUE" },
+        { status: "CANCELED" },
+      ],
+    },
     orderBy: { createdAt: "desc" },
   });
   if (!sub) return null;
@@ -1181,25 +1892,56 @@ export async function getWorkspaceSubscription(workspaceId: string) {
 }
 
 export async function getAdminBillingSummary() {
-  const since = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+  const now = new Date();
+  const since = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
   const [subscriptions, payments, webhookFailures, status] = await Promise.all([
-    db.subscription.findMany({ where: { provider: BILLING_PROVIDER } }),
-    db.billingPayment.findMany({ where: { status: "SUCCEEDED", paidAt: { gte: since } } }),
+    db.subscription.findMany({ where: { status: { in: ["ACTIVE", "TRIALING", "PAST_DUE", "CANCELED"] } } }),
+    db.billingPayment.findMany({
+      where: {
+        paidAt: { gte: since },
+        status: { in: ["SUCCEEDED", "PARTIALLY_REFUNDED", "REFUNDED", "DISPUTED"] },
+      },
+    }),
     db.billingWebhookEvent.count({ where: { status: "FAILED" } }),
     getPaystackStatus(),
   ]);
   const planIds = [...new Set(subscriptions.map((s) => s.planId))];
   const plans = planIds.length ? await db.plan.findMany({ where: { id: { in: planIds } } }) : [];
   const planById = new Map(plans.map((p) => [p.id, p]));
-  const active = subscriptions.filter((s) => s.status === "ACTIVE" || s.status === "TRIALING");
-  const mrrMicros = active.reduce((sum, sub) => {
+  const validActive = subscriptions.filter(
+    (s) =>
+      s.status === "ACTIVE" &&
+      s.provider !== "none" &&
+      (s.currentPeriodEnd === null || s.currentPeriodEnd >= now)
+  );
+  // Dedupe by workspace: only the effective subscription counts toward MRR.
+  const byWorkspace = new Map<string, (typeof validActive)[number]>();
+  for (const sub of validActive) {
+    const current = byWorkspace.get(sub.workspaceId);
+    if (
+      !current ||
+      (sub.currentPeriodEnd?.getTime() ?? Number.MAX_SAFE_INTEGER) >
+        (current.currentPeriodEnd?.getTime() ?? Number.MAX_SAFE_INTEGER)
+    ) {
+      byWorkspace.set(sub.workspaceId, sub);
+    }
+  }
+  const paidActive = [...byWorkspace.values()];
+  const trialing = subscriptions.filter(
+    (s) => s.status === "TRIALING" && (s.currentPeriodEnd === null || s.currentPeriodEnd >= now)
+  );
+  const mrrMicros = paidActive.reduce((sum, sub) => {
     const plan = planById.get(sub.planId);
     return sum + (plan && plan.monthlyPriceMicros > 0 ? plan.monthlyPriceMicros : 0);
   }, 0);
-  const revenueMicros = payments.reduce((sum, p) => sum + p.amountSubunit * 10_000, 0);
+  const revenueMicros = payments.reduce(
+    (sum, p) => sum + Math.max(0, p.amountSubunit - (p.refundedAmountSubunit ?? 0)) * 10_000,
+    0
+  );
   return {
     status,
-    activeSubscriptions: active.length,
+    activeSubscriptions: paidActive.length,
+    trialingSubscriptions: trialing.length,
     pastDue: subscriptions.filter((s) => s.status === "PAST_DUE").length,
     canceledLast30d: subscriptions.filter((s) => s.status === "CANCELED" && s.updatedAt >= since).length,
     mrrMicros,

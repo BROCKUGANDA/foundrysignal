@@ -801,6 +801,7 @@ function DisputeItem({
 interface AdminBillingSummary {
   status: { provider: string; configured: boolean; checkoutReady: boolean; webhookReady: boolean; missingEnv: string[]; configuredPlans: string[]; unconfiguredPlans: string[]; currency: string };
   activeSubscriptions: number;
+  trialingSubscriptions: number;
   pastDue: number;
   canceledLast30d: number;
   mrrMicros: number;
@@ -827,6 +828,7 @@ function BillingOverviewSection() {
             </Badge>
             <Badge tone="info">MRR ${(billing.data.mrrMicros / 1_000_000).toFixed(2)}</Badge>
             <Badge tone="neutral">active {billing.data.activeSubscriptions}</Badge>
+            <Badge tone="neutral">trialing {billing.data.trialingSubscriptions}</Badge>
             <Badge tone={billing.data.pastDue > 0 ? "warning" : "neutral"}>past due {billing.data.pastDue}</Badge>
             <Badge tone="neutral">revenue 30d ${(billing.data.revenueLast30dMicros / 1_000_000).toFixed(2)}</Badge>
             <Badge tone={billing.data.webhookFailures > 0 ? "danger" : "neutral"}>webhook failures {billing.data.webhookFailures}</Badge>

@@ -1130,8 +1130,9 @@ model BillingPayment {
   reference      String
   planCode       String
   amountSubunit  Int
+  refundedAmountSubunit Int @default(0) // cumulative processed refunds in USD cents
   currency       String   @default("USD")
-  status         String   @default("SUCCEEDED") // SUCCEEDED | REFUNDED | DISPUTED | FAILED
+  status         String   @default("SUCCEEDED") // SUCCEEDED | PARTIALLY_REFUNDED | REFUNDED | DISPUTED | FAILED
   channel        String?
   receiptNumber  String?
   paidAt         DateTime?
