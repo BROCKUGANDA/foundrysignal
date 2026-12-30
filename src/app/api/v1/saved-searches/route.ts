@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { assertPlanAllows } from "@/lib/domain/billing/entitlements";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { z } from "zod";
+import { isRecord, tryParseJson } from "@/lib/contracts/guards";
 
 export const GET = handler(async ({ requestId }) => {
   const ctx = await requireAuth();
@@ -11,19 +12,19 @@ export const GET = handler(async ({ requestId }) => {
     where: { workspaceId: ctx.workspaceId },
     orderBy: { createdAt: "desc" },
   });
-  return {
-    payload: ok(
-      searches.map((s) => ({ id: s.id, name: s.name, query: JSON.parse(s.queryJson), createdAt: s.createdAt.toISOString() })),
-      requestId
-    ),
-  };
+  const valid = searches.flatMap((s) => {
+    const query = tryParseJson<unknown>(s.queryJson);
+    if (!isRecord(query)) return [];
+    return [{ id: s.id, name: s.name, query, createdAt: s.createdAt.toISOString() }];
+  });
+  return { payload: ok(valid, requestId) };
 });
 
 export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ANALYST");
   const body = await req.json().catch(() => ({}));
-  const parsed = z.object({ name: z.string().min(1).max(80), query: z.record(z.string(), z.unknown()) }).parse(body);
+  const parsed = z.object({ name: z.string().trim().min(1).max(80), query: z.record(z.string(), z.unknown()) }).parse(body);
   const savedSearchLimit = await assertPlanAllows(ctx, "savedSearches");
   const s = await withWorkspaceLock(ctx.workspaceId, async (tx) => {
     const count = await tx.savedSearch.count({ where: { workspaceId: ctx.workspaceId } });

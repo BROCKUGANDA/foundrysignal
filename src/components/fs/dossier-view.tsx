@@ -202,6 +202,7 @@ export function DossierView({
 
   const d = dossier.data;
   const venture = d.venture;
+  const canEdit = !!account && ["OWNER", "ADMIN", "ANALYST"].includes(account.workspaceRole);
 
   const graph = buildEvidenceGraph(d);
   const releaseCount = d.repositories.reduce((sum, r) => sum + r.releases.length, 0);
@@ -267,18 +268,25 @@ export function DossierView({
 
               {d.identities
                 .filter((i) => i.identityType.startsWith("GITHUB"))
-                .map((identity) => (
-                  <a
-                    key={identity.id}
-                    href={identity.url ?? "#"}
-                    target="_blank"
-                    rel="noopener noreferrer nofollow"
-                    className="fs-press inline-flex items-center gap-1 hover:underline"
-                  >
-                    <Glyph name="repository" size={11} />
-                    {identity.externalId}
-                  </a>
-                ))}
+                .map((identity) =>
+                  identity.url ? (
+                    <a
+                      key={identity.id}
+                      href={identity.url}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      className="fs-press inline-flex items-center gap-1 hover:underline"
+                    >
+                      <Glyph name="repository" size={11} />
+                      {identity.externalId}
+                    </a>
+                  ) : (
+                    <span key={identity.id} className="inline-flex items-center gap-1">
+                      <Glyph name="repository" size={11} />
+                      {identity.externalId}
+                    </span>
+                  ),
+                )}
 
               {d.tokenAssets[0] ? (
                 <span className="fs-data inline-flex items-center gap-1">
@@ -293,32 +301,34 @@ export function DossierView({
           </div>
 
           <div className="flex flex-col items-end gap-2">
-            <div className="flex gap-2">
-              {watchlists.data && watchlists.data.length > 0 ? (
-                <Select
-                  aria-label="Add to watchlist"
-                  placeholder="Add to watchlist…"
+            {canEdit ? (
+              <div className="flex gap-2">
+                {watchlists.data && watchlists.data.length > 0 ? (
+                  <Select
+                    aria-label="Add to watchlist"
+                    placeholder="Add to watchlist…"
+                    size="sm"
+                    className="w-44"
+                    value=""
+                    onValueChange={(id) => addToWatchlist.mutate(id)}
+                    options={watchlists.data.map((w) => ({
+                      value: w.id,
+                      label: `${w.name}${w.items.some((i) => i.ventureId === venture.id) ? " ✓" : ""}`,
+                    }))}
+                  />
+                ) : null}
+                <Button
+                  variant="outline"
                   size="sm"
-                  className="w-44"
-                  value=""
-                  onValueChange={(id) => addToWatchlist.mutate(id)}
-                  options={watchlists.data.map((w) => ({
-                    value: w.id,
-                    label: `${w.name}${w.items.some((i) => i.ventureId === venture.id) ? " ✓" : ""}`,
-                  }))}
-                />
-              ) : null}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => refresh.mutate()}
-                loading={refresh.isPending}
-                loadingLabel="Queuing"
-              >
-                <Icon name="refresh" size={13} />
-                Refresh
-              </Button>
-            </div>
+                  onClick={() => refresh.mutate()}
+                  loading={refresh.isPending}
+                  loadingLabel="Queuing"
+                >
+                  <Icon name="refresh" size={13} />
+                  Refresh
+                </Button>
+              </div>
+            ) : null}
             <p className="fs-data text-2xs text-ink-faint">
               {formatCompact(d.evidenceCount)} evidence records · updated {timeAgo(venture.updatedAt)}
             </p>
@@ -433,7 +443,7 @@ export function DossierView({
             </div>
           ),
 
-          founders: () => <FoundersTab dossier={d} slug={slug} />,
+          founders: () => <FoundersTab dossier={d} slug={slug} canEdit={canEdit} />,
 
           product: () => (
             <SectionShell
@@ -513,15 +523,9 @@ export function DossierView({
 
           evidence: () => <EvidenceTab slug={slug} claims={d.claims} disputes={d.disputes} />,
 
-          onchain: () => (
-            <OnchainTab
-              dossier={d}
-              slug={slug}
-              canEdit={!!account && ["OWNER", "ADMIN", "ANALYST"].includes(account.workspaceRole)}
-            />
-          ),
+          onchain: () => <OnchainTab dossier={d} slug={slug} canEdit={canEdit} />,
 
-          markets: () => <MarketsTab dossier={d} slug={slug} />,
+          markets: () => <MarketsTab dossier={d} slug={slug} canEdit={canEdit} />,
 
           history: () => (
             <SectionShell
@@ -608,7 +612,7 @@ function buildEvidenceGraph(d: Dossier): { nodes: GraphNode[]; edges: GraphEdge[
 
 /* ─── Founders ──────────────────────────────────────────────────────── */
 
-function FoundersTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
+function FoundersTab({ dossier, slug, canEdit }: { dossier: Dossier; slug: string; canEdit: boolean }) {
   return (
     <div className="flex flex-col gap-4">
       {dossier.founders.length === 0 ? (
@@ -616,7 +620,7 @@ function FoundersTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
           glyph="founder"
           title="No founder attribution recorded"
           description="FoundrySignal never infers founders from GitHub commits or wallet activity. Attribution is recorded explicitly and stays self-asserted until independent evidence supports it."
-          action={<AttachFounderDialog slug={slug} />}
+          action={canEdit ? <AttachFounderDialog slug={slug} /> : undefined}
         />
       ) : (
         <>
@@ -624,7 +628,7 @@ function FoundersTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
             <h2 className="fs-label">
               Founder records ({dossier.founders.length})
             </h2>
-            <AttachFounderDialog slug={slug} />
+            {canEdit ? <AttachFounderDialog slug={slug} /> : null}
           </div>
           <ul className="flex flex-col gap-3">
             {dossier.founders.map((link) => (
@@ -796,7 +800,8 @@ function AttachFounderDialog({ slug }: { slug: string }) {
 
 /** Raise a dispute/correction against a claim. ANALYST+ in the workspace —
  * VIEWERs never see the affordance (the server enforces the same rule). */
-function RaiseDisputeCard({ claims }: { claims: Dossier["claims"] }) {
+function RaiseDisputeCard({ claims, slug }: { claims: Dossier["claims"]; slug: string }) {
+  const qc = useQueryClient();
   const account = useQuery({ queryKey: ["account"], queryFn: () => api.get<AccountState>("/api/v1/account") });
   const [claimId, setClaimId] = React.useState(claims[0]?.id ?? "");
   const [kind, setKind] = React.useState("DISPUTE");
@@ -808,6 +813,7 @@ function RaiseDisputeCard({ claims }: { claims: Dossier["claims"] }) {
     onSuccess: () => {
       toast.success("Dispute filed — a moderator will review it.");
       setDetail("");
+      void qc.invalidateQueries({ queryKey: ["dossier", slug] });
     },
     onError: (e) => toast.apiError("Dispute not filed", e),
   });
@@ -921,6 +927,7 @@ function EvidenceTab({
                       {dispute.kind.replaceAll("_", " ")} · {dispute.resolution.replaceAll("_", " ")}
                     </Badge>
                     <span className="fs-data text-2xs text-ink-faint">{timeAgo(dispute.createdAt)}</span>
+                    <span className="fs-data text-2xs text-ink-faint">ID {dispute.id}</span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{dispute.statement}</p>
                 </li>
@@ -928,7 +935,7 @@ function EvidenceTab({
             </ul>
           </SectionShell>
         )}
-        <RaiseDisputeCard claims={claims} />
+        <RaiseDisputeCard claims={claims} slug={slug} />
         <EmptyState
           glyph="evidence"
           title="No evidence records"
@@ -950,6 +957,7 @@ function EvidenceTab({
                     {dispute.kind.replaceAll("_", " ")} · {dispute.resolution.replaceAll("_", " ")}
                   </Badge>
                   <span className="fs-data text-2xs text-ink-faint">{timeAgo(dispute.createdAt)}</span>
+                  <span className="fs-data text-2xs text-ink-faint">ID {dispute.id}</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{dispute.statement}</p>
               </li>
@@ -957,7 +965,7 @@ function EvidenceTab({
           </ul>
         </SectionShell>
       )}
-      <RaiseDisputeCard claims={claims} />
+      <RaiseDisputeCard claims={claims} slug={slug} />
       <div className="flex flex-col gap-2.5">
         <p className="fs-data text-2xs text-ink-faint">
           {records.length} records · append-only observation history · classifications computed by the
@@ -991,7 +999,7 @@ function EvidenceTab({
 
 /* ─── Onchain ───────────────────────────────────────────────────────── */
 
-function ChainAssetsPanel({ slug }: { slug: string }) {
+function ChainAssetsPanel({ slug, canEdit }: { slug: string; canEdit: boolean }) {
   const qc = useQueryClient();
   const [chainReference, setChainReference] = React.useState<ChainReference>("solana:mainnet-beta");
   const [address, setAddress] = React.useState("");
@@ -1014,21 +1022,23 @@ function ChainAssetsPanel({ slug }: { slug: string }) {
   return (
     <SectionShell title="Chain-qualified assets" glyph="token" aside={<span className="fs-data text-2xs text-ink-faint">address + network identity</span>}>
       <div className="flex flex-col gap-4">
-        <form
-          className="grid gap-3 rounded-lg border border-[var(--fs-border)] bg-surface-2 p-3 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
-          aria-label="Associate a chain asset with this venture"
-          onSubmit={(event) => { event.preventDefault(); addAsset.mutate(); }}
-        >
-          <Field id="chain-asset-network" label="Network">
-            {(props) => <Select {...props} options={chainOptions} value={chainReference} onValueChange={(value) => setChainReference(value as ChainReference)} />}
-          </Field>
-          <Field id="chain-asset-address" label="Token / contract address" hint="The association is recorded as a claim until supporting evidence is reviewed." required>
-            {(props) => <Input {...props} mono value={address} onChange={(event) => setAddress(event.target.value)} maxLength={64} placeholder="Enter address for the selected network" />}
-          </Field>
-          <Button type="submit" size="sm" disabled={!address.trim()} loading={addAsset.isPending} loadingLabel="Recording">
-            Associate asset
-          </Button>
-        </form>
+        {canEdit ? (
+          <form
+            className="grid gap-3 rounded-lg border border-[var(--fs-border)] bg-surface-2 p-3 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
+            aria-label="Associate a chain asset with this venture"
+            onSubmit={(event) => { event.preventDefault(); addAsset.mutate(); }}
+          >
+            <Field id="chain-asset-network" label="Network">
+              {(props) => <Select {...props} options={chainOptions} value={chainReference} onValueChange={(value) => setChainReference(value as ChainReference)} />}
+            </Field>
+            <Field id="chain-asset-address" label="Token / contract address" hint="The association is recorded as a claim until supporting evidence is reviewed." required>
+              {(props) => <Input {...props} mono value={address} onChange={(event) => setAddress(event.target.value)} maxLength={64} placeholder="Enter address for the selected network" />}
+            </Field>
+            <Button type="submit" size="sm" disabled={!address.trim()} loading={addAsset.isPending} loadingLabel="Recording">
+              Associate asset
+            </Button>
+          </form>
+        ) : null}
 
         {assets.isLoading && <LoadingState rows={2} label="Chain assets" />}
         {assets.isError && <ErrorState title="Chain assets unavailable" message={(assets.error as Error).message} onRetry={() => assets.refetch()} />}
@@ -1136,7 +1146,7 @@ function OnchainTab({ dossier, slug, canEdit }: { dossier: Dossier; slug: string
   const mintAuthority = payload?.mintAuthority ? String(payload.mintAuthority) : null;
   return (
     <div className="flex flex-col gap-5">
-      <ChainAssetsPanel slug={slug} />
+      <ChainAssetsPanel slug={slug} canEdit={canEdit} />
       {canEdit && (
         <SectionShell title="Solana mint association" glyph="token">
           <form
@@ -1198,7 +1208,7 @@ function OnchainTab({ dossier, slug, canEdit }: { dossier: Dossier; slug: string
 
 /* ─── Markets ───────────────────────────────────────────────────────── */
 
-function MarketsTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
+function MarketsTab({ dossier, slug, canEdit }: { dossier: Dossier; slug: string; canEdit: boolean }) {
   const qc = useQueryClient();
   const mint = dossier.tokenAssets[0];
   const snapshots = dossier.marketSnapshots;
@@ -1222,7 +1232,7 @@ function MarketsTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
     );
   }
 
-  const latest = snapshots[snapshots.length - 1];
+  const latest = snapshots[0];
   // Oldest → newest for the chart; the API returns newest-first.
   const chronological = [...snapshots].reverse();
   const series: Series[] = [
@@ -1242,16 +1252,18 @@ function MarketsTab({ dossier, slug }: { dossier: Dossier; slug: string }) {
           Market data is collected from Jupiter and kept structurally separate from venture evidence.
           Every snapshot carries its asOf timestamp and provider.
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => collect.mutate()}
-          loading={collect.isPending}
-          loadingLabel="Collecting"
-        >
-          <Icon name="refresh" size={13} />
-          Collect snapshot
-        </Button>
+        {canEdit ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => collect.mutate()}
+            loading={collect.isPending}
+            loadingLabel="Collecting"
+          >
+            <Icon name="refresh" size={13} />
+            Collect snapshot
+          </Button>
+        ) : null}
       </div>
 
       {snapshots.length === 0 ? (

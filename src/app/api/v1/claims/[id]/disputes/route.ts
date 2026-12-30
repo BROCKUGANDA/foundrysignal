@@ -3,6 +3,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { assertVentureVisible } from "@/lib/domain/ventures/access";
 
 const BodySchema = z.object({
   kind: z.enum(["DISPUTE", "CORRECTION", "FOUNDER_RESPONSE"]).default("DISPUTE"),
@@ -24,8 +25,12 @@ export const POST = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("VALIDATION_FAILED", issue, false);
   }
 
-  const claim = await db.claim.findUnique({ where: { id: claimId }, select: { id: true, ventureId: true } });
-  if (!claim) throw new ApiHttpError("NOT_FOUND", "Claim not found.", false);
+  const claim = await db.claim.findUnique({
+    where: { id: claimId },
+    select: { id: true, ventureId: true, venture: { select: { id: true, visibility: true, workspaceId: true } } },
+  });
+  if (!claim || !claim.venture) throw new ApiHttpError("NOT_FOUND", "Claim not found.", false);
+  await assertVentureVisible(ctx, claim.venture);
 
   const dispute = await db.disputeRecord.create({
     data: {
@@ -41,6 +46,7 @@ export const POST = handler(async ({ req, requestId }) => {
 
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "DISPUTE_RAISE",
     targetType: "CLAIM",
     targetId: claim.id,

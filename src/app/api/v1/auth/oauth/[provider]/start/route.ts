@@ -1,13 +1,30 @@
 import { NextResponse } from "next/server";
-import { handler } from "@/lib/contracts/http";
+import { ApiHttpError, handler } from "@/lib/contracts/http";
 import { startOAuth } from "@/lib/auth/oauth";
+import { clientIp } from "@/lib/auth/client-ip";
+import { rateLimit } from "@/lib/rate-limit";
+
+export const OAUTH_STATE_COOKIE = "fs_oauth_state";
+export const OAUTH_STATE_COOKIE_PATH = "/api/v1/auth/oauth";
 
 /** Begins the authorization-code flow. The state is stored server-side (hashed)
- * and the browser is redirected to the provider. Nothing about the user is
- * trusted from the query string except an optional invitation token. */
+ * and bound to this browser by an HttpOnly cookie. */
 export const GET = handler(async ({ req }) => {
   const provider = req.nextUrl.pathname.split("/").filter(Boolean).slice(-2, -1)[0] ?? "";
   const inviteToken = req.nextUrl.searchParams.get("invite") ?? undefined;
-  const { url } = await startOAuth({ provider, inviteToken });
-  return NextResponse.redirect(url, { status: 303 });
+  if (inviteToken && inviteToken.length > 512) {
+    throw new ApiHttpError("VALIDATION_FAILED", "Invitation token is too long.", false);
+  }
+  const quota = await rateLimit({ key: `oauth-start:${clientIp(req)}`, limit: 30, windowMs: 60_000 });
+  if (!quota.allowed) throw new ApiHttpError("RATE_LIMITED", "Too many sign-in attempts. Try again later.", true);
+  const { url, state } = await startOAuth({ provider, inviteToken });
+  const response = NextResponse.redirect(url, { status: 303 });
+  response.cookies.set(OAUTH_STATE_COOKIE, state, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: OAUTH_STATE_COOKIE_PATH,
+    maxAge: 600,
+  });
+  return response;
 });

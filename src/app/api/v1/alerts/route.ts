@@ -3,13 +3,32 @@ import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { assertVentureVisible, resolveVentureAccess } from "@/lib/domain/ventures/access";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { z } from "zod";
 
-const CreateAlertSchema = z.object({
-  ventureId: z.string().min(1),
-  kind: z.enum(["RELEASE_PUBLISHED", "AUTHORITY_CHANGED", "EVIDENCE_CONTRADICTED", "REPO_ACTIVITY", "MARKET_MOVE"]),
-  threshold: z.record(z.string(), z.unknown()).optional(),
+const MarketMoveThresholdSchema = z.object({
+  priceChangePct: z.number().finite().positive().max(1000),
 });
+
+const CreateAlertSchema = z
+  .object({
+    ventureId: z.string().min(1),
+    kind: z.enum(["RELEASE_PUBLISHED", "AUTHORITY_CHANGED", "EVIDENCE_CONTRADICTED", "REPO_ACTIVITY", "MARKET_MOVE"]),
+    threshold: z.record(z.string(), z.unknown()).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.kind === "MARKET_MOVE") {
+      if (value.threshold !== undefined && !MarketMoveThresholdSchema.safeParse(value.threshold).success) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["threshold"],
+          message: "MARKET_MOVE threshold must be { priceChangePct: number > 0 and <= 1000 }.",
+        });
+      }
+    } else if (value.threshold !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["threshold"], message: "Thresholds are only supported for MARKET_MOVE alerts." });
+    }
+  });
 
 export const GET = handler(async ({ requestId }) => {
   const ctx = await requireAuth();
@@ -46,15 +65,21 @@ export const POST = handler(async ({ req, requestId }) => {
   const venture = await db.venture.findUnique({ where: { id: parsed.ventureId } });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
   await assertVentureVisible(ctx, venture);
-  const existing = await db.alert.count({ where: { workspaceId: ctx.workspaceId, ventureId: venture.id, kind: parsed.kind } });
-  if (existing > 0) throw new ApiHttpError("CONFLICT", "An alert of this kind already exists for this venture.", false);
-  const alert = await db.alert.create({
-    data: {
-      workspaceId: ctx.workspaceId,
-      ventureId: venture.id,
-      kind: parsed.kind,
-      thresholdJson: parsed.threshold ? JSON.stringify(parsed.threshold) : null,
-    },
+  const thresholdJson =
+    parsed.kind === "MARKET_MOVE" && parsed.threshold !== undefined
+      ? JSON.stringify(MarketMoveThresholdSchema.parse(parsed.threshold))
+      : null;
+  const alert = await withWorkspaceLock(ctx.workspaceId, async (tx) => {
+    const existing = await tx.alert.count({ where: { workspaceId: ctx.workspaceId, ventureId: venture.id, kind: parsed.kind } });
+    if (existing > 0) throw new ApiHttpError("CONFLICT", "An alert of this kind already exists for this venture.", false);
+    return tx.alert.create({
+      data: {
+        workspaceId: ctx.workspaceId,
+        ventureId: venture.id,
+        kind: parsed.kind,
+        thresholdJson,
+      },
+    });
   });
   return { payload: ok({ id: alert.id }, requestId), status: 201 };
 });

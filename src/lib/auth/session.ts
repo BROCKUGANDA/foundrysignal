@@ -80,6 +80,12 @@ export async function resolveSession(): Promise<ResolvedSession | null> {
   if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
   const user = await db.user.findUnique({ where: { id: session.userId } });
   if (!user || user.status !== "ACTIVE") return null;
+  const cutoff = new Date(Date.now() - 5 * 60 * 1000);
+  if (session.lastSeenAt < cutoff) {
+    void db.session
+      .updateMany({ where: { id: session.id, lastSeenAt: { lt: cutoff } }, data: { lastSeenAt: new Date() } })
+      .catch(() => undefined);
+  }
   return { sessionId: session.id, userId: session.userId, activeWsId: session.activeWsId, expiresAt: session.expiresAt };
 }
 

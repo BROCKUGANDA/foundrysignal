@@ -30,7 +30,7 @@ export const PATCH = handler(async ({ req, requestId }) => {
     if (!target || target.status === "DELETED") {
       throw new ApiHttpError("NOT_FOUND", "User not found.", false);
     }
-    if (target.platformRole === "PLATFORM_ADMIN" && next !== "PLATFORM_ADMIN") {
+    if (target.status === "ACTIVE" && target.platformRole === "PLATFORM_ADMIN" && next !== "PLATFORM_ADMIN") {
       const admins = await tx.user.count({ where: { platformRole: "PLATFORM_ADMIN", status: "ACTIVE" } });
       if (admins <= 1) {
         throw new ApiHttpError("CONFLICT", "Refusing to demote the last PLATFORM_ADMIN.", false);

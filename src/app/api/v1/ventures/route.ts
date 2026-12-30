@@ -22,14 +22,25 @@ export const POST = handler(async ({ req, requestId }) => {
     if (!result.existing) {
       // Best-effort notification to the workspace's webhook endpoints; a
       // delivery problem must never fail venture registration.
-      void emitWebhookEvent(ctx.workspaceId, "venture.created", { ventureId: result.ventureId, slug: result.slug }).catch(() => undefined);
+      void emitWebhookEvent(
+        ctx.workspaceId,
+        "venture.created",
+        { ventureId: result.ventureId, slug: result.slug },
+        `venture.created:${result.ventureId}`,
+      ).catch(() => undefined);
     } else if (result.identities.length > 0) {
       // A re-submission that attached new identity links changed the record.
-      void emitWebhookEvent(ctx.workspaceId, "venture.updated", {
-        ventureId: result.ventureId,
-        slug: result.slug,
-        attachedIdentities: result.identities.map((i) => i.type),
-      }).catch(() => undefined);
+      const attached = result.identities.map((i) => i.type).sort().join(",");
+      void emitWebhookEvent(
+        ctx.workspaceId,
+        "venture.updated",
+        {
+          ventureId: result.ventureId,
+          slug: result.slug,
+          attachedIdentities: result.identities.map((i) => i.type),
+        },
+        `venture.updated:${result.ventureId}:${attached}`,
+      ).catch(() => undefined);
     }
     // 201 = fresh registration; 200 = matched an existing venture by normalized
     // website identity (idempotent re-submission, nothing duplicated).

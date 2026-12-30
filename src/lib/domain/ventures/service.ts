@@ -78,10 +78,19 @@ async function attachIdentityIfMissing(
     where: { ventureId_identityType_externalId: { ventureId, identityType, externalId } },
   });
   if (clash) return false;
-  await db.ventureIdentity.create({
-    data: { ventureId, identityType, externalId, url, confidence: "SELF_ASSERTED" },
-  });
-  return true;
+  try {
+    await db.ventureIdentity.create({
+      data: { ventureId, identityType, externalId, url, confidence: "SELF_ASSERTED" },
+    });
+    return true;
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") return false;
+    throw err;
+  }
+}
+
+function isUniqueError(err: unknown): boolean {
+  return !!err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002";
 }
 
 export async function createVenture(input: unknown, actorId: string, opts?: { workspaceId?: string }): Promise<CreateVentureResult> {
@@ -116,101 +125,126 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
     throw new ApiHttpError("BAD_REQUEST", "Token mint is not a valid Solana address.", false);
   }
 
+  const bucket = Math.floor(Date.now() / 300_000);
+  const matchExisting = async (canonical: {
+    id: string;
+    slug: string;
+    visibility: string;
+    workspaceId: string | null;
+  }): Promise<CreateVentureResult> => {
+    if (canonical.visibility !== "PUBLIC" && canonical.workspaceId !== opts?.workspaceId) {
+      throw new ApiHttpError("CONFLICT", "That website is already registered to another workspace.", false);
+    }
+    const attached: Array<{ type: string; externalId: string }> = [];
+    if (await attachIdentityIfMissing(canonical.id, "WEBSITE", website!.domain, website!.url)) {
+      attached.push({ type: "WEBSITE", externalId: website!.domain });
+    }
+    if (ghOrg && (await attachIdentityIfMissing(canonical.id, "GITHUB_ORG", ghOrg.owner, `https://github.com/${ghOrg.owner}`))) {
+      attached.push({ type: "GITHUB_ORG", externalId: ghOrg.owner });
+    }
+    if (ghRepo && (await attachIdentityIfMissing(canonical.id, "GITHUB_REPO", `${ghRepo.owner}/${ghRepo.repo}`, `https://github.com/${ghRepo.owner}/${ghRepo.repo}`))) {
+      attached.push({ type: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}` });
+    }
+    if (parsed.xHandle) {
+      const handle = parsed.xHandle.replace(/^@/, "");
+      if (handle && (await attachIdentityIfMissing(canonical.id, "X", handle, `https://x.com/${handle}`))) {
+        attached.push({ type: "X", externalId: handle });
+      }
+    }
+
+    let mintNewlyAssociated = false;
+    if (parsed.mint) {
+      const existingMint = await db.tokenAsset.findUnique({ where: { mint: parsed.mint }, select: { ventureId: true } });
+      if (existingMint && existingMint.ventureId !== canonical.id) {
+        throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
+      }
+      if (!existingMint) {
+        await db.tokenAsset.create({
+          data: { ventureId: canonical.id, mint: parsed.mint, association: "CLAIMED" },
+        });
+        mintNewlyAssociated = true;
+      }
+    }
+
+    const jobs: string[] = [];
+    if (attached.some((i) => i.type === "WEBSITE")) {
+      jobs.push(
+        await enqueue({
+          kind: "collect_website",
+          priority: collectionPriority,
+          idempotencyKey: `collect_website:${canonical.id}:${website!.domain}:${bucket}`,
+          payload: { ventureId: canonical.id, url: website!.url },
+        })
+      );
+    }
+    if (attached.some((i) => i.type === "GITHUB_REPO") && ghRepo) {
+      jobs.push(
+        await enqueue({
+          kind: "collect_github_repo",
+          priority: collectionPriority,
+          idempotencyKey: `collect_gh_repo:${canonical.id}:${ghRepo.owner}/${ghRepo.repo}:${bucket}`,
+          payload: { ventureId: canonical.id, owner: ghRepo.owner, repo: ghRepo.repo },
+        })
+      );
+    } else if (attached.some((i) => i.type === "GITHUB_ORG") && ghOrg) {
+      jobs.push(
+        await enqueue({
+          kind: "collect_github_org",
+          priority: collectionPriority,
+          idempotencyKey: `collect_gh_org:${canonical.id}:${ghOrg.owner}:${bucket}`,
+          payload: { ventureId: canonical.id, org: ghOrg.owner, maxRepos: 3 },
+        })
+      );
+    }
+    if (mintNewlyAssociated && parsed.mint) {
+      jobs.push(
+        await enqueue({
+          kind: "collect_solana_mint",
+          priority: collectionPriority,
+          idempotencyKey: `collect_sol_mint:${canonical.id}:${parsed.mint}:${bucket}`,
+          payload: { ventureId: canonical.id, mint: parsed.mint },
+        }),
+        await enqueue({
+          kind: "collect_market_snapshot",
+          priority: collectionPriority,
+          idempotencyKey: `market_snap:${canonical.id}:${parsed.mint}:${bucket}`,
+          payload: { ventureId: canonical.id, mint: parsed.mint },
+        })
+      );
+    }
+
+    if (attached.length > 0) {
+      await db.ventureHistoryEvent.create({
+        data: {
+          ventureId: canonical.id,
+          kind: "IDENTITY_LINKED",
+          summary: `Re-submission attached identity links: ${attached.map((i) => i.type).join(", ")}`,
+        },
+      });
+    }
+    await recordAudit({
+      actorId,
+      workspaceId: opts?.workspaceId ?? null,
+      action: "VENTURE_DEDUP_MATCH",
+      targetType: "VENTURE",
+      targetId: canonical.id,
+      summary: `Re-submission matched existing venture ${canonical.slug}${attached.length ? ` (attached ${attached.length} identity link(s))` : ""}`,
+    });
+    return { ventureId: canonical.id, slug: canonical.slug, jobs, identities: attached, existing: true };
+  };
+
   // Venture-level identity dedup (registry integrity): a normalized website
-  // maps to exactly one venture. A re-submission attaches any missing
-  // identities to the canonical dossier and enqueues collectors only for what
-  // is new, instead of creating a duplicate row (the unique websiteKey would
-  // otherwise surface as an INTERNAL 500) or re-collecting everything.
+  // maps to exactly one venture. A re-submission attaches missing identities
+  // to the canonical dossier and enqueues collectors only for what is new.
   if (website) {
     const canonical = await db.venture.findUnique({ where: { websiteKey: website.domain } });
-    if (canonical) {
-      if (canonical.visibility !== "PUBLIC" && canonical.workspaceId !== opts?.workspaceId) {
-        throw new ApiHttpError("CONFLICT", "That website is already registered to another workspace.", false);
-      }
-      const attached: Array<{ type: string; externalId: string }> = [];
-      if (await attachIdentityIfMissing(canonical.id, "WEBSITE", website.domain, website.url)) {
-        attached.push({ type: "WEBSITE", externalId: website.domain });
-      }
-      if (ghOrg && (await attachIdentityIfMissing(canonical.id, "GITHUB_ORG", ghOrg.owner, `https://github.com/${ghOrg.owner}`))) {
-        attached.push({ type: "GITHUB_ORG", externalId: ghOrg.owner });
-      }
-      if (ghRepo && (await attachIdentityIfMissing(canonical.id, "GITHUB_REPO", `${ghRepo.owner}/${ghRepo.repo}`, `https://github.com/${ghRepo.owner}/${ghRepo.repo}`))) {
-        attached.push({ type: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}` });
-      }
-      if (parsed.xHandle) {
-        const handle = parsed.xHandle.replace(/^@/, "");
-        if (handle && (await attachIdentityIfMissing(canonical.id, "X", handle, `https://x.com/${handle}`))) {
-          attached.push({ type: "X", externalId: handle });
-        }
-      }
+    if (canonical) return matchExisting(canonical);
+  }
 
-      const jobs: string[] = [];
-      if (attached.some((i) => i.type === "WEBSITE")) {
-        jobs.push(
-          await enqueue({
-            kind: "collect_website",
-            priority: collectionPriority,
-            idempotencyKey: `collect_website:${canonical.id}:${website.domain}:${Date.now()}`,
-            payload: { ventureId: canonical.id, url: website.url },
-          })
-        );
-      }
-      if (attached.some((i) => i.type === "GITHUB_REPO") && ghRepo) {
-        jobs.push(
-          await enqueue({
-            kind: "collect_github_repo",
-            priority: collectionPriority,
-            idempotencyKey: `collect_gh_repo:${canonical.id}:${ghRepo.owner}/${ghRepo.repo}:${Date.now()}`,
-            payload: { ventureId: canonical.id, owner: ghRepo.owner, repo: ghRepo.repo },
-          })
-        );
-      } else if (attached.some((i) => i.type === "GITHUB_ORG") && ghOrg) {
-        jobs.push(
-          await enqueue({
-            kind: "collect_github_org",
-            priority: collectionPriority,
-            idempotencyKey: `collect_gh_org:${canonical.id}:${ghOrg.owner}:${Date.now()}`,
-            payload: { ventureId: canonical.id, org: ghOrg.owner, maxRepos: 3 },
-          })
-        );
-      }
-      if (parsed.mint) {
-        const existingMint = await db.tokenAsset.findUnique({ where: { mint: parsed.mint }, select: { ventureId: true } });
-        if (existingMint && existingMint.ventureId !== canonical.id) {
-          throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
-        }
-        await db.tokenAsset.upsert({
-          where: { mint: parsed.mint },
-          create: { ventureId: canonical.id, mint: parsed.mint, association: "CLAIMED" },
-          update: {},
-        });
-        jobs.push(
-          await enqueue({
-            kind: "collect_solana_mint",
-            priority: collectionPriority,
-            idempotencyKey: `collect_sol_mint:${canonical.id}:${parsed.mint}:${Date.now()}`,
-            payload: { ventureId: canonical.id, mint: parsed.mint },
-          })
-        );
-      }
-
-      if (attached.length > 0) {
-        await db.ventureHistoryEvent.create({
-          data: {
-            ventureId: canonical.id,
-            kind: "IDENTITY_LINKED",
-            summary: `Re-submission attached identity links: ${attached.map((i) => i.type).join(", ")}`,
-          },
-        });
-      }
-      await recordAudit({
-        actorId,
-        action: "VENTURE_DEDUP_MATCH",
-        targetType: "VENTURE",
-        targetId: canonical.id,
-        summary: `Re-submission matched existing venture ${canonical.slug}${attached.length ? ` (attached ${attached.length} identity link(s))` : ""}`,
-      });
-      return { ventureId: canonical.id, slug: canonical.slug, jobs, identities: attached, existing: true };
+  if (parsed.mint) {
+    const existingMint = await db.tokenAsset.findUnique({ where: { mint: parsed.mint }, select: { ventureId: true } });
+    if (existingMint) {
+      throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
     }
   }
 
@@ -220,92 +254,142 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
   // cannot overshoot the limit.
   type VentureClient = Pick<Prisma.TransactionClient, "venture">;
   const createRow = async (tx: VentureClient) => {
-    let slug = slugifyVenture(name);
-    const clash = await tx.venture.findUnique({ where: { slug } });
-    if (clash) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
-    return tx.venture.create({
-      data: {
-        name,
-        slug,
-        tagline: parsed.tagline?.trim() || null,
-        description: parsed.description?.trim() || null,
-        category: parsed.category,
-        website: website?.url ?? null,
-        websiteKey: website?.domain ?? null,
-        createdById: actorId,
-        workspaceId: opts?.workspaceId ?? null,
-        visibility: parsed.visibility,
-        source: "USER_SUBMITTED",
-      },
-    });
+    const base = slugifyVenture(name);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const slug = attempt === 0 ? base : `${base}-${Date.now().toString(36).slice(-4)}${attempt}`;
+      try {
+        return await tx.venture.create({
+          data: {
+            name,
+            slug,
+            tagline: parsed.tagline?.trim() || null,
+            description: parsed.description?.trim() || null,
+            category: parsed.category,
+            website: website?.url ?? null,
+            websiteKey: website?.domain ?? null,
+            createdById: actorId,
+            workspaceId: opts?.workspaceId ?? null,
+            visibility: parsed.visibility,
+            source: "USER_SUBMITTED",
+          },
+        });
+      } catch (err) {
+        if (isUniqueError(err) && attempt < 3) continue;
+        throw err;
+      }
+    }
+    throw new ApiHttpError("CONFLICT", "Could not allocate a unique venture slug; retry.", true);
   };
 
   const workspaceId = opts?.workspaceId;
-  const venture = workspaceId
-    ? await withWorkspaceLock(workspaceId, async (tx) => {
-        const entitlements = await getEntitlements(workspaceId);
-        const limit = planLimit(entitlements, "ventureRegistrations");
-        if (limit !== -1) {
-          const used = await tx.venture.count({ where: { workspaceId } });
-          if (used >= limit) {
-            throw new ApiHttpError(
-              "PAYMENT_REQUIRED",
-              `Venture registration limit reached: your plan includes ${limit} venture(s). Upgrade your plan to register more.`,
-              false,
-              { limit, used },
-            );
+  let venture;
+  try {
+    venture = workspaceId
+      ? await withWorkspaceLock(workspaceId, async (tx) => {
+          const entitlements = await getEntitlements(workspaceId);
+          const limit = planLimit(entitlements, "ventureRegistrations");
+          if (limit !== -1) {
+            const used = await tx.venture.count({ where: { workspaceId } });
+            if (used >= limit) {
+              throw new ApiHttpError(
+                "PAYMENT_REQUIRED",
+                `Venture registration limit reached: your plan includes ${limit} venture(s). Upgrade your plan to register more.`,
+                false,
+                { limit, used },
+              );
+            }
           }
-        }
-        return createRow(tx);
-      })
-    : await createRow(db);
+          return createRow(tx);
+        })
+      : await createRow(db);
+  } catch (err) {
+    if (isUniqueError(err) && website) {
+      const canonical = await db.venture.findUnique({ where: { websiteKey: website.domain } });
+      if (canonical) return matchExisting(canonical);
+    }
+    throw err;
+  }
   const slug = venture.slug;
 
   const identities: Array<{ type: string; externalId: string }> = [];
-  if (website) {
-    await db.ventureIdentity.create({
-      data: { ventureId: venture.id, identityType: "WEBSITE", externalId: website.domain, url: website.url, confidence: "SELF_ASSERTED" },
-    });
-    identities.push({ type: "WEBSITE", externalId: website.domain });
-  }
-  if (ghOrg) {
-    await db.ventureIdentity.create({
-      data: { ventureId: venture.id, identityType: "GITHUB_ORG", externalId: ghOrg.owner, url: `https://github.com/${ghOrg.owner}`, confidence: "SELF_ASSERTED" },
-    });
-    identities.push({ type: "GITHUB_ORG", externalId: ghOrg.owner });
-  }
-  if (ghRepo) {
-    await db.ventureIdentity.create({
-      data: { ventureId: venture.id, identityType: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}`, url: `https://github.com/${ghRepo.owner}/${ghRepo.repo}`, confidence: "SELF_ASSERTED" },
-    });
-    identities.push({ type: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}` });
-  }
-  if (parsed.xHandle) {
-    await db.ventureIdentity.create({
-      data: { ventureId: venture.id, identityType: "X", externalId: parsed.xHandle.replace(/^@/, ""), url: `https://x.com/${parsed.xHandle.replace(/^@/, "")}`, confidence: "SELF_ASSERTED" },
-    });
-    identities.push({ type: "X", externalId: parsed.xHandle.replace(/^@/, "") });
-  }
+  let createdTokenAssetId: string | null = null;
+  let claim: { id: string };
+  try {
+    if (website) {
+      await db.ventureIdentity.create({
+        data: { ventureId: venture.id, identityType: "WEBSITE", externalId: website.domain, url: website.url, confidence: "SELF_ASSERTED" },
+      });
+      identities.push({ type: "WEBSITE", externalId: website.domain });
+    }
+    if (ghOrg) {
+      await db.ventureIdentity.create({
+        data: { ventureId: venture.id, identityType: "GITHUB_ORG", externalId: ghOrg.owner, url: `https://github.com/${ghOrg.owner}`, confidence: "SELF_ASSERTED" },
+      });
+      identities.push({ type: "GITHUB_ORG", externalId: ghOrg.owner });
+    }
+    if (ghRepo) {
+      await db.ventureIdentity.create({
+        data: { ventureId: venture.id, identityType: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}`, url: `https://github.com/${ghRepo.owner}/${ghRepo.repo}`, confidence: "SELF_ASSERTED" },
+      });
+      identities.push({ type: "GITHUB_REPO", externalId: `${ghRepo.owner}/${ghRepo.repo}` });
+    }
+    if (parsed.xHandle) {
+      await db.ventureIdentity.create({
+        data: { ventureId: venture.id, identityType: "X", externalId: parsed.xHandle.replace(/^@/, ""), url: `https://x.com/${parsed.xHandle.replace(/^@/, "")}`, confidence: "SELF_ASSERTED" },
+      });
+      identities.push({ type: "X", externalId: parsed.xHandle.replace(/^@/, "") });
+    }
 
-  // Canonical identity claim (self-asserted at intake, upgraded only by evidence)
-  const claimResult = await getOrCreateCanonicalClaim({
-    ventureId: venture.id,
-    subjectType: "VENTURE",
-    subjectId: venture.id,
-    statement: `${name} operates the website ${website?.url ?? parsed.websiteUrl ?? "not provided"}`,
-    category: "IDENTITY",
-    origin: "SELF_ASSERTED",
-  });
-  const claim = { id: claimResult.id };
+    const claimResult = await getOrCreateCanonicalClaim({
+      ventureId: venture.id,
+      subjectType: "VENTURE",
+      subjectId: venture.id,
+      statement: `${name} operates the website ${website?.url ?? parsed.websiteUrl ?? "not provided"}`,
+      category: "IDENTITY",
+      origin: "SELF_ASSERTED",
+    });
+    claim = { id: claimResult.id };
+
+    if (parsed.mint) {
+      const tokenAsset = await db.tokenAsset.create({
+        data: { ventureId: venture.id, mint: parsed.mint, association: "CLAIMED" },
+      });
+      createdTokenAssetId = tokenAsset.id;
+    }
+
+    await db.ventureHistoryEvent.create({
+      data: { ventureId: venture.id, kind: "CREATED", summary: `Venture registered by researcher intake (${identities.length} identity links queued for collection)` },
+    });
+
+    await recordEvidence({
+      ventureId: venture.id,
+      entityType: "VENTURE",
+      entityId: venture.id,
+      provider: "USER_SUBMITTED",
+      sourceType: "INTAKE",
+      title: "Researcher intake submission",
+      payload: { name, category: parsed.category, website: website?.url, githubOrg: ghOrg?.owner, githubRepo: ghRepo ? `${ghRepo.owner}/${ghRepo.repo}` : null, x: parsed.xHandle, mint: parsed.mint },
+      claimId: claim.id,
+      relation: "SUPPORTS",
+    });
+  } catch (err) {
+    if (createdTokenAssetId) {
+      await db.tokenAsset.deleteMany({ where: { id: createdTokenAssetId } }).catch(() => undefined);
+    }
+    await db.venture.delete({ where: { id: venture.id } }).catch(() => undefined);
+    if (isUniqueError(err) && parsed.mint) {
+      throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
+    }
+    throw err;
+  }
 
   const jobs: string[] = [];
-
   if (website) {
     jobs.push(
       await enqueue({
         kind: "collect_website",
         priority: collectionPriority,
-        idempotencyKey: `collect_website:${venture.id}:${website.domain}:${Date.now()}`,
+        idempotencyKey: `collect_website:${venture.id}:${website.domain}:${bucket}`,
         payload: { ventureId: venture.id, url: website.url, claimId: claim.id },
       })
     );
@@ -315,7 +399,7 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
       await enqueue({
         kind: "collect_github_repo",
         priority: collectionPriority,
-        idempotencyKey: `collect_gh_repo:${venture.id}:${ghRepo.owner}/${ghRepo.repo}:${Date.now()}`,
+        idempotencyKey: `collect_gh_repo:${venture.id}:${ghRepo.owner}/${ghRepo.repo}:${bucket}`,
         payload: { ventureId: venture.id, owner: ghRepo.owner, repo: ghRepo.repo },
       })
     );
@@ -324,51 +408,27 @@ export async function createVenture(input: unknown, actorId: string, opts?: { wo
       await enqueue({
         kind: "collect_github_org",
         priority: collectionPriority,
-        idempotencyKey: `collect_gh_org:${venture.id}:${ghOrg.owner}:${Date.now()}`,
+        idempotencyKey: `collect_gh_org:${venture.id}:${ghOrg.owner}:${bucket}`,
         payload: { ventureId: venture.id, org: ghOrg.owner, maxRepos: 3 },
       })
     );
   }
   if (parsed.mint) {
-    // Mint is globally unique; reassign to this venture if already registered
-    await db.tokenAsset.upsert({
-      where: { mint: parsed.mint },
-      create: { ventureId: venture.id, mint: parsed.mint, association: "CLAIMED" },
-      update: { ventureId: venture.id },
-    });
     jobs.push(
       await enqueue({
         kind: "collect_solana_mint",
         priority: collectionPriority,
-        idempotencyKey: `collect_sol_mint:${venture.id}:${parsed.mint}:${Date.now()}`,
+        idempotencyKey: `collect_sol_mint:${venture.id}:${parsed.mint}:${bucket}`,
         payload: { ventureId: venture.id, mint: parsed.mint },
-      })
-    );
-    jobs.push(
+      }),
       await enqueue({
         kind: "collect_market_snapshot",
         priority: collectionPriority,
-        idempotencyKey: `market_snap:${venture.id}:${parsed.mint}:${Date.now()}`,
+        idempotencyKey: `market_snap:${venture.id}:${parsed.mint}:${bucket}`,
         payload: { ventureId: venture.id, mint: parsed.mint },
       })
     );
   }
-
-  await db.ventureHistoryEvent.create({
-    data: { ventureId: venture.id, kind: "CREATED", summary: `Venture registered by researcher intake (${identities.length} identity links queued for collection)` },
-  });
-
-  await recordEvidence({
-    ventureId: venture.id,
-    entityType: "VENTURE",
-    entityId: venture.id,
-    provider: "USER_SUBMITTED",
-    sourceType: "INTAKE",
-    title: "Researcher intake submission",
-    payload: { name, category: parsed.category, website: website?.url, githubOrg: ghOrg?.owner, githubRepo: ghRepo ? `${ghRepo.owner}/${ghRepo.repo}` : null, x: parsed.xHandle, mint: parsed.mint },
-    claimId: claim.id,
-    relation: "SUPPORTS",
-  });
 
   await recordAudit({ actorId, workspaceId: opts?.workspaceId ?? null, action: "VENTURE_CREATE", targetType: "VENTURE", targetId: venture.id, summary: `Registered venture ${name}` });
 

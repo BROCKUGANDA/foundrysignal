@@ -16,6 +16,7 @@ import { emailHash, hashPassword } from "@/lib/auth/session";
 import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { assertSeatAvailable } from "@/lib/domain/workspaces/seats";
+import { revokePendingInvitationsForEmail } from "@/lib/domain/workspaces/invitations";
 
 export const SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
 export const SCIM_LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
@@ -104,11 +105,6 @@ export async function createScimUser(body: Record<string, unknown>): Promise<{ s
     (Array.isArray(body.emails) ? parseEmail((body.emails as Array<{ value?: unknown }>).find((e) => e?.value)?.value) : null);
   if (!email) return { status: 400, error: { status: 400, detail: "userName must be a valid email address." } };
 
-  const existing = await db.user.findUnique({ where: { emailHash: emailHash(email) } });
-  if (existing) {
-    return { status: 409, error: { status: 409, detail: "A user with that userName already exists." } };
-  }
-
   const name =
     typeof body.name === "object" && body.name
       ? [((body.name as Record<string, unknown>).givenName ?? ""), ((body.name as Record<string, unknown>).familyName ?? "")].filter(Boolean).join(" ")
@@ -116,7 +112,23 @@ export async function createScimUser(body: Record<string, unknown>): Promise<{ s
   const passwordHash = await hashPassword(randomBytes(24).toString("base64url"));
 
   try {
-    const user = await withWorkspaceLock(workspaceId, async (tx) => {
+    const outcome = await withWorkspaceLock(workspaceId, async (tx) => {
+      const existing = await tx.user.findUnique({ where: { emailHash: emailHash(email) } });
+      if (existing) {
+        if (existing.status !== "ACTIVE") {
+          throw new ApiHttpError("CONFLICT", "A user with that userName already exists.", false);
+        }
+        const membership = await tx.membership.findUnique({
+          where: { workspaceId_userId: { workspaceId, userId: existing.id } },
+        });
+        if (membership) {
+          throw new ApiHttpError("CONFLICT", "A user with that userName already exists.", false);
+        }
+        await assertSeatAvailable(tx, workspaceId);
+        await tx.membership.create({ data: { workspaceId, userId: existing.id, role: defaultRole() } });
+        await revokePendingInvitationsForEmail(tx, workspaceId, emailHash(email));
+        return { user: existing, created: false };
+      }
       await assertSeatAvailable(tx, workspaceId);
       const created = await tx.user.create({
         data: {
@@ -127,18 +139,30 @@ export async function createScimUser(body: Record<string, unknown>): Promise<{ s
           platformRole: "USER",
           userType: "VENTURE_INVESTOR",
           emailVerifiedAt: new Date(), // the IdP asserted the identity
+          status: body.active === false ? "SUSPENDED" : "ACTIVE",
         },
       });
       await tx.membership.create({ data: { workspaceId, userId: created.id, role: defaultRole() } });
-      return created;
+      await revokePendingInvitationsForEmail(tx, workspaceId, emailHash(email));
+      return { user: created, created: true };
     });
     await db.auditEvent.create({
-      data: { action: "SCIM_USER_PROVISION", workspaceId, targetType: "USER", targetId: user.id, summary: `SCIM provisioned ${email}` },
+      data: {
+        action: "SCIM_USER_PROVISION",
+        workspaceId,
+        targetType: "USER",
+        targetId: outcome.user.id,
+        summary: `SCIM provisioned ${email}`,
+      },
     });
-    return { status: 201, resource: toScim(user) };
+    return { status: outcome.created ? 201 : 200, resource: toScim(outcome.user) };
   } catch (err) {
     if (err instanceof ApiHttpError) {
-      return { status: 403, error: { status: 403, detail: err.message } };
+      const status = err.code === "PAYMENT_REQUIRED" ? 402 : err.code === "CONFLICT" ? 409 : 403;
+      return { status, error: { status, detail: err.message } };
+    }
+    if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") {
+      return { status: 409, error: { status: 409, detail: "A user with that userName already exists." } };
     }
     throw err;
   }
@@ -201,8 +225,8 @@ async function setActive(id: string, active: boolean): Promise<{ status: number;
     where: { id, memberships: { some: { workspaceId } } },
   });
   if (!user) return { status: 404, error: { status: 404, detail: "User not found." } };
-  if (active && user.status === "DELETED") {
-    return { status: 409, error: { status: 409, detail: "A deleted account cannot be reactivated by SCIM." } };
+  if (user.status === "DELETED") {
+    return { status: 409, error: { status: 409, detail: "A deleted account cannot be changed by SCIM." } };
   }
   const updated = await db.user.update({ where: { id }, data: { status: active ? "ACTIVE" : "SUSPENDED" } });
   if (!active) {
@@ -210,7 +234,12 @@ async function setActive(id: string, active: boolean): Promise<{ status: number;
       db.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
       db.apiKey.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
       db.verificationToken.deleteMany({
-        where: { OR: [{ identifier: user.id, action: "MFA_CHALLENGE", usedAt: null }, { identifier: user.email, usedAt: null }] },
+        where: {
+          OR: [
+            { identifier: user.id, action: "MFA_CHALLENGE", usedAt: null },
+            { identifier: { in: [user.email.trim().toLowerCase(), user.email] }, usedAt: null },
+          ],
+        },
       }),
     ]);
   }

@@ -15,11 +15,11 @@ export function RoleDashboard({ account }: { account: AccountState }) {
   const workspace = getRoleWorkspace(account);
   const active = account.workspaces.find((w) => w.id === account.activeWorkspaceId);
   const lists = useQuery({
-    queryKey: ["role-dashboard", account.activeWorkspaceId, "watchlists"],
+    queryKey: ["watchlists"],
     queryFn: () => api.get<Watchlist[]>("/api/v1/watchlists"),
   });
   const runs = useQuery({
-    queryKey: ["role-dashboard", account.activeWorkspaceId, "research"],
+    queryKey: ["research-runs", "dashboard", account.activeWorkspaceId],
     queryFn: () => api.get<Run[]>("/api/v1/research/runs"),
   });
 
@@ -72,7 +72,7 @@ export function RoleDashboard({ account }: { account: AccountState }) {
                 {runs.data.slice(0, 5).map((run) => (
                   <div key={run.id} className="space-y-1">
                     <p className="text-sm text-ink-muted">{run.venture.name} · {run.status}</p>
-                    <Button variant="secondary" onClick={() => navigate("research", { run: run.id })}>{run.report?.title ?? run.question}</Button>
+                    <Button variant="secondary" onClick={() => navigate("research", { venture: run.venture.slug, run: run.id })}>{run.report?.title ?? run.question}</Button>
                     {run.report && <Badge>{run.report.validationStatus}</Badge>}
                   </div>
                 ))}

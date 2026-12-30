@@ -100,6 +100,14 @@ export const POST = handler(async ({ req, requestId }) => {
   }
 
   const readiness = await getTradingReadiness();
+  const providerExpiry = quote.expireAt ? new Date(quote.expireAt) : null;
+  const quoteExpiresAt =
+    providerExpiry &&
+    Number.isFinite(providerExpiry.getTime()) &&
+    providerExpiry.getTime() > Date.now() &&
+    providerExpiry.getTime() <= Date.now() + 5 * 60_000
+      ? providerExpiry
+      : new Date(Date.now() + 30_000);
   const record = await db.transactionRecord.create({
     data: {
       userId: ctx.userId,
@@ -110,11 +118,10 @@ export const POST = handler(async ({ req, requestId }) => {
       inAmount: quote.inAmount,
       outAmount: quote.outAmount,
       slippageBps: quote.slippageBps,
-      priceImpactPct: quote.priceImpactPct,
+      priceImpactPct: Number.isFinite(quote.priceImpactPct) ? quote.priceImpactPct : null,
       quoteId: quote.quoteId,
-      // Provider-reported expiry when available (RFQ orders carry expireAt);
-      // otherwise a conservative 30 s window. Never executed past it.
-      quoteExpiresAt: quote.expireAt ? new Date(quote.expireAt) : new Date(Date.now() + 30_000),
+      // Provider-reported expiry when valid and future; otherwise 30 s.
+      quoteExpiresAt,
       feeBps: quote.feeBps ?? undefined,
       failureReason: readiness.executionAllowed
         ? null

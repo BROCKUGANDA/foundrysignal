@@ -11,6 +11,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { randomBytes } from "crypto";
 import { z } from "zod";
 import { issueMfaChallenge } from "./mfa";
+import { withSerializableRetry } from "@/lib/domain/shared/tx";
 
 export const RegisterSchema = z.object({
   email: z.string().email().max(320),
@@ -160,47 +161,52 @@ export async function registerUser(input: unknown, ip: string) {
     throw new ApiHttpError("CONFLICT", "The Terms have changed. Reload and read the current version.", false);
   }
   const eHash = emailHash(email);
-  const existing = await db.user.findUnique({ where: { emailHash: eHash } });
-  if (existing) throw new ApiHttpError("CONFLICT", "An account with this email already exists.", false);
+  const passwordHash = await hashPassword(password);
+  await ensurePlans().catch(() => undefined);
 
-  const user = await db.user.create({
-    data: {
-      email,
-      emailHash: eHash,
-      name,
-      passwordHash: await hashPassword(password),
-      platformRole: "USER",
-      userType,
-      termsAcceptedAt: new Date(),
-      termsVersion,
-    },
-  });
-
-  // Personal workspace
-  const ws = await db.workspace.create({
-    data: { name: name ? `${name}'s workspace` : "Personal workspace", slug: slugifyWorkspace(`ws-${user.id.slice(-8)}`), kind: "PERSONAL" },
-  });
-  await db.membership.create({ data: { workspaceId: ws.id, userId: user.id, role: "OWNER" } });
-  // Trial: grant a 2-day Researcher plan (second-lowest tier) so new accounts
-  // can exercise paid capabilities before converting. Falls back to Explorer
-  // if seeding fails.
+  let created: { user: { id: string }; workspace: { id: string } };
   try {
-    await ensurePlans();
-    const trialPlan = await db.plan.findUnique({ where: { code: "RESEARCHER" } });
-    if (trialPlan) {
-      await db.subscription.create({
+    created = await withSerializableRetry(async (tx) => {
+      const existing = await tx.user.findUnique({ where: { emailHash: eHash }, select: { id: true } });
+      if (existing) throw new ApiHttpError("CONFLICT", "An account with this email already exists.", false);
+      const user = await tx.user.create({
         data: {
-          workspaceId: ws.id,
-          planId: trialPlan.id,
-          status: "TRIALING",
-          provider: "none",
-          currentPeriodEnd: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+          email,
+          emailHash: eHash,
+          name,
+          passwordHash,
+          platformRole: "USER",
+          userType,
+          termsAcceptedAt: new Date(),
+          termsVersion,
         },
       });
+      const workspace = await tx.workspace.create({
+        data: { name: name ? `${name}'s workspace` : "Personal workspace", slug: slugifyWorkspace(`ws-${user.id.slice(-8)}`), kind: "PERSONAL" },
+      });
+      await tx.membership.create({ data: { workspaceId: workspace.id, userId: user.id, role: "OWNER" } });
+      const trialPlan = await tx.plan.findUnique({ where: { code: "RESEARCHER" }, select: { id: true } });
+      if (trialPlan) {
+        await tx.subscription.create({
+          data: {
+            workspaceId: workspace.id,
+            planId: trialPlan.id,
+            status: "TRIALING",
+            provider: "none",
+            currentPeriodEnd: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+          },
+        });
+      }
+      return { user, workspace };
+    });
+  } catch (err) {
+    if (err instanceof ApiHttpError) throw err;
+    if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") {
+      throw new ApiHttpError("CONFLICT", "An account with this email already exists.", false);
     }
-  } catch {
-    /* trial provisioning is best-effort; entitlements fall back to Explorer */
+    throw err;
   }
+  const { user, workspace: ws } = created;
   await createSession(user.id, ws.id);
   await recordAudit({ actorId: user.id, action: "AUTH_REGISTER", targetType: "USER", targetId: user.id, summary: `Account registered (${userType})`, metadata: { ip, userType } });
 
@@ -232,6 +238,8 @@ export async function registerUser(input: unknown, ip: string) {
 export async function requestVerificationEmail(input: unknown) {
   const { email } = z.object({ email: z.string().max(320) }).parse(input);
   const normalized = z.string().email().parse(email.trim().toLowerCase());
+  const throttle = await rateLimit({ key: `verify:${emailHash(normalized)}`, limit: 3, windowMs: 15 * 60 * 1000 });
+  if (!throttle.allowed) return { sent: true as const };
   const user = await db.user.findUnique({ where: { emailHash: emailHash(normalized) } });
   if (user && user.status === "ACTIVE" && !user.emailVerifiedAt) {
     const token = randomBytes(32).toString("base64url");
@@ -334,6 +342,7 @@ export async function getAccountState(userId: string) {
     include: { workspace: true },
   });
   return {
+    userId: user.id,
     email: user.email,
     name: user.name,
     platformRole: user.platformRole,
@@ -352,10 +361,21 @@ export async function getAccountState(userId: string) {
 
 /** Account deletion: soft delete + revoke sessions. Personal data retention documented in DATA_METHODOLOGY. */
 export async function requestAccountDeletion(userId: string) {
-  await db.user.update({ where: { id: userId }, data: { status: "DELETED", deletedAt: new Date() } });
-  await db.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
-  await db.verificationToken.deleteMany({
-    where: { identifier: userId, action: "MFA_CHALLENGE", usedAt: null },
+  const user = await db.user.findUnique({ where: { id: userId }, select: { email: true } });
+  if (!user) throw new ApiHttpError("NOT_FOUND", "Account not found.", false);
+  const normalizedEmail = user.email.trim().toLowerCase();
+  await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: userId }, data: { status: "DELETED", deletedAt: new Date() } });
+    await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.apiKey.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.verificationToken.deleteMany({
+      where: {
+        OR: [
+          { identifier: userId, action: "MFA_CHALLENGE", usedAt: null },
+          { identifier: normalizedEmail, action: { in: ["VERIFY_EMAIL", "PASSWORD_RESET"] }, usedAt: null },
+        ],
+      },
+    });
   });
   await recordAudit({ actorId: userId, action: "ACCOUNT_DELETE", targetType: "USER", targetId: userId, summary: "Account deleted" });
 }

@@ -6,7 +6,7 @@
 
 import React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Field, Input, Select, toast } from "@/components/fs";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, ErrorState, Field, Input, Select, toast } from "@/components/fs";
 import { api, ApiClientError } from "@/lib/client/api";
 import {
   base64ToBytes,
@@ -231,6 +231,13 @@ export function PracticeTransactionsCard() {
         )}
 
         {list.isLoading && <p className="text-2xs text-ink-faint">Loading history…</p>}
+        {list.isError && (
+          <ErrorState
+            title="Practice history unavailable"
+            message={list.error instanceof Error ? list.error.message : "Could not load practice transfer history."}
+            onRetry={() => list.refetch()}
+          />
+        )}
         {list.data && list.data.transfers.length > 0 && (
           <ul className="flex flex-col divide-y divide-[var(--fs-border)]">
             {list.data.transfers.slice(0, 5).map((row) => (

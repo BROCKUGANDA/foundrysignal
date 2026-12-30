@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { requireRoomMember, requireRoomRole } from "@/lib/domain/rooms/access";
 import { withSerializableRetry } from "@/lib/domain/shared/tx";
+import { emailHash } from "@/lib/auth/session";
 import { z } from "zod";
 
 /**
@@ -28,7 +29,10 @@ export const POST = handler(async ({ req, requestId }) => {
 
   let userId = parsed.userId;
   if (!userId && parsed.email) {
-    const user = await db.user.findFirst({ where: { email: parsed.email.toLowerCase(), status: "ACTIVE" }, select: { id: true } });
+    const user = await db.user.findFirst({
+      where: { emailHash: emailHash(parsed.email.trim().toLowerCase()), status: "ACTIVE" },
+      select: { id: true },
+    });
     if (!user) throw new ApiHttpError("NOT_FOUND", "No active account uses that email.", false);
     userId = user.id;
   }

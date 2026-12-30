@@ -4,6 +4,7 @@
 // invited email hash — an invitation is never transferable.
 
 import { randomBytes } from "crypto";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { sha256, emailHash } from "@/lib/auth/session";
 import { ApiHttpError } from "@/lib/contracts/http";
@@ -25,7 +26,8 @@ export function assertInviteRoleAllowed(callerRole: WorkspaceRole, invitedRole: 
     ANALYST: [],
     VIEWER: [],
   };
-  if (!allowed[callerRole].includes(invitedRole)) {
+  const roles = Object.prototype.hasOwnProperty.call(allowed, callerRole) ? allowed[callerRole] : [];
+  if (!roles.includes(invitedRole)) {
     throw new ApiHttpError(
       "FORBIDDEN",
       `Your ${callerRole} role cannot invite users as ${invitedRole}.`,
@@ -53,17 +55,37 @@ export interface CreatedInvitation {
   expiresAt: string;
 }
 
-export async function createInvitation(input: {
+export interface CreateInvitationInput {
   workspaceId: string;
   workspaceName: string;
   email: string;
   role: WorkspaceRole;
   createdById: string;
-}): Promise<CreatedInvitation> {
+}
+
+export interface PreparedInvitation {
+  invitationId: string;
+  workspaceId: string;
+  acceptUrl: string;
+  email: string;
+  workspaceName: string;
+  role: WorkspaceRole;
+  expiresAt: string;
+  token: string;
+}
+
+/**
+ * Creates the invitation row inside the caller's workspace-lock transaction.
+ * No external HTTP or audit write happens here; delivery runs after commit.
+ */
+export async function prepareInvitation(
+  tx: Prisma.TransactionClient,
+  input: CreateInvitationInput,
+): Promise<PreparedInvitation> {
   const email = normalizeInviteEmail(input.email);
   const eHash = emailHash(email);
 
-  const existingMember = await db.membership.findFirst({
+  const existingMember = await tx.membership.findFirst({
     where: { workspaceId: input.workspaceId, user: { emailHash: eHash } },
     select: { id: true },
   });
@@ -72,14 +94,14 @@ export async function createInvitation(input: {
   }
 
   // Re-issuing supersedes any pending invitation for the same email.
-  await db.membershipInvitation.updateMany({
+  await tx.membershipInvitation.updateMany({
     where: { workspaceId: input.workspaceId, emailHash: eHash, acceptedAt: null, revokedAt: null },
     data: { revokedAt: new Date() },
   });
 
   const { token, tokenHash } = generateInviteToken();
   const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
-  const invitation = await db.membershipInvitation.create({
+  const invitation = await tx.membershipInvitation.create({
     data: {
       workspaceId: input.workspaceId,
       email,
@@ -91,37 +113,60 @@ export async function createInvitation(input: {
     },
   });
 
-  await recordAudit({
-    actorId: input.createdById,
-    workspaceId: input.workspaceId,
-    action: "MEMBERSHIP_INVITE_CREATE",
-    targetType: "WORKSPACE",
-    targetId: input.workspaceId,
-    summary: `Invitation issued for ${email} as ${input.role}`,
-    metadata: { invitationId: invitation.id, role: input.role },
-  });
-
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://foundrysignal.aiazimara.com").replace(/\/+$/, "");
-  const acceptUrl = `${siteUrl}/auth?invite=${encodeURIComponent(token)}`;
-  const delivery = await sendWorkspaceInvitationEmail(email, token, input.workspaceName);
-
-  if (delivery.delivered) {
-    return { invitationId: invitation.id, acceptUrl: "", delivered: true, devLink: false, expiresAt: expiresAt.toISOString() };
-  }
-  if (delivery.provider === "resend") {
-    // Provider attempted but rejected — still return the id, never the link publicly.
-    console.error(JSON.stringify({ level: "warn", component: "invitations", message: `invitation email delivery failed: ${delivery.reason}` }));
-  } else {
-    // Delivery not configured — log the link for the operator and flag devLink.
-    console.info(JSON.stringify({ level: "info", component: "invitations", message: "RESEND_API_KEY not configured; invitation accept link logged for operator", acceptUrl }));
-  }
   return {
     invitationId: invitation.id,
-    acceptUrl,
+    workspaceId: input.workspaceId,
+    acceptUrl: `${siteUrl}/auth?invite=${encodeURIComponent(token)}`,
+    email,
+    workspaceName: input.workspaceName,
+    role: input.role,
+    expiresAt: expiresAt.toISOString(),
+    token,
+  };
+}
+
+/** Sends the invitation email and writes the audit row after the DB commit. */
+export async function deliverInvitation(prepared: PreparedInvitation, actorId: string): Promise<CreatedInvitation> {
+  await recordAudit({
+    actorId,
+    workspaceId: prepared.workspaceId,
+    action: "MEMBERSHIP_INVITE_CREATE",
+    targetType: "WORKSPACE",
+    targetId: prepared.workspaceId,
+    summary: `Invitation issued for ${prepared.email} as ${prepared.role}`,
+    metadata: { invitationId: prepared.invitationId, role: prepared.role },
+  });
+
+  const delivery = await sendWorkspaceInvitationEmail(prepared.email, prepared.token, prepared.workspaceName);
+  if (delivery.delivered) {
+    return { invitationId: prepared.invitationId, acceptUrl: "", delivered: true, devLink: false, expiresAt: prepared.expiresAt };
+  }
+  if (delivery.provider === "resend") {
+    console.error(JSON.stringify({ level: "warn", component: "invitations", message: `invitation email delivery failed: ${delivery.reason}` }));
+  } else {
+    console.info(JSON.stringify({ level: "info", component: "invitations", message: "RESEND_API_KEY not configured; invitation accept link logged for operator", acceptUrl: prepared.acceptUrl }));
+  }
+  return {
+    invitationId: prepared.invitationId,
+    acceptUrl: prepared.acceptUrl,
     delivered: false,
     devLink: delivery.provider === "none",
-    expiresAt: expiresAt.toISOString(),
+    expiresAt: prepared.expiresAt,
   };
+}
+
+/** Revokes pending invitations for an email when membership arrives another way. */
+export async function revokePendingInvitationsForEmail(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  emailHashValue: string,
+): Promise<number> {
+  const result = await tx.membershipInvitation.updateMany({
+    where: { workspaceId, emailHash: emailHashValue, acceptedAt: null, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  return result.count;
 }
 
 export async function acceptInvitation(input: { userId: string; userEmailHash: string; sessionId: string; token: string }) {
@@ -142,7 +187,8 @@ export async function acceptInvitation(input: { userId: string; userEmailHash: s
   if (invitation.emailHash !== input.userEmailHash) {
     throw new ApiHttpError("FORBIDDEN", "This invitation was issued to a different email address.", false);
   }
-  const membership = await withWorkspaceLock(invitation.workspaceId, async (tx) => {
+
+  const outcome = await withWorkspaceLock(invitation.workspaceId, async (tx) => {
     const current = await tx.membershipInvitation.findUnique({ where: { id: invitation.id } });
     if (!current || current.revokedAt || current.acceptedAt || current.expiresAt < new Date()) {
       throw new ApiHttpError("CONFLICT", "This invitation is no longer valid.", false);
@@ -151,9 +197,10 @@ export async function acceptInvitation(input: { userId: string; userEmailHash: s
       where: { workspaceId_userId: { workspaceId: invitation.workspaceId, userId: input.userId } },
     });
     if (existing) {
-      throw new ApiHttpError("CONFLICT", "You are already a member of this workspace.", false);
+      await tx.membershipInvitation.update({ where: { id: invitation.id }, data: { acceptedAt: new Date() } });
+      return { alreadyMember: true as const };
     }
-    await assertSeatAvailable(tx, invitation.workspaceId);
+    await assertSeatAvailable(tx, invitation.workspaceId, { excludeInvitationId: invitation.id });
     const created = await tx.membership.create({
       data: { workspaceId: invitation.workspaceId, userId: input.userId, role: invitation.role },
     });
@@ -161,12 +208,16 @@ export async function acceptInvitation(input: { userId: string; userEmailHash: s
       where: { id: invitation.id },
       data: { acceptedAt: new Date() },
     });
-    await tx.session.update({
+    await tx.session.updateMany({
       where: { id: input.sessionId },
       data: { activeWsId: invitation.workspaceId },
     });
-    return created;
+    return { alreadyMember: false as const, membership: created };
   });
+
+  if (outcome.alreadyMember) {
+    throw new ApiHttpError("CONFLICT", "You are already a member of this workspace.", false);
+  }
 
   await recordAudit({
     actorId: input.userId,
@@ -178,30 +229,42 @@ export async function acceptInvitation(input: { userId: string; userEmailHash: s
     metadata: { invitationId: invitation.id },
   });
 
-  return { workspaceId: invitation.workspaceId, role: membership.role };
+  return { workspaceId: invitation.workspaceId, role: outcome.membership.role };
 }
 
 export async function revokeInvitation(input: { invitationId: string; workspaceId: string; actorId: string }) {
-  const invitation = await db.membershipInvitation.findUnique({ where: { id: input.invitationId } });
-  if (!invitation || invitation.workspaceId !== input.workspaceId) {
-    throw new ApiHttpError("NOT_FOUND", "Invitation not found.", false);
-  }
-  if (invitation.acceptedAt) {
-    throw new ApiHttpError("CONFLICT", "Accepted invitations cannot be revoked.", false);
-  }
-  if (invitation.revokedAt) {
-    return { revoked: true }; // idempotent
-  }
-  await db.membershipInvitation.update({ where: { id: invitation.id }, data: { revokedAt: new Date() } });
-  await recordAudit({
-    actorId: input.actorId,
-    workspaceId: input.workspaceId,
-    action: "MEMBERSHIP_INVITE_REVOKE",
-    targetType: "WORKSPACE",
-    targetId: invitation.workspaceId,
-    summary: `Invitation revoked for ${invitation.email}`,
-    metadata: { invitationId: invitation.id },
+  const outcome = await withWorkspaceLock(input.workspaceId, async (tx) => {
+    const invitation = await tx.membershipInvitation.findUnique({ where: { id: input.invitationId } });
+    if (!invitation || invitation.workspaceId !== input.workspaceId) {
+      throw new ApiHttpError("NOT_FOUND", "Invitation not found.", false);
+    }
+    if (invitation.acceptedAt) {
+      throw new ApiHttpError("CONFLICT", "Accepted invitations cannot be revoked.", false);
+    }
+    if (invitation.revokedAt) return { changed: false, email: invitation.email };
+    const updated = await tx.membershipInvitation.updateMany({
+      where: { id: invitation.id, acceptedAt: null, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (updated.count !== 1) {
+      const latest = await tx.membershipInvitation.findUnique({ where: { id: invitation.id } });
+      if (latest?.acceptedAt) throw new ApiHttpError("CONFLICT", "Accepted invitations cannot be revoked.", false);
+      return { changed: false, email: invitation.email };
+    }
+    return { changed: true, email: invitation.email };
   });
+
+  if (outcome.changed) {
+    await recordAudit({
+      actorId: input.actorId,
+      workspaceId: input.workspaceId,
+      action: "MEMBERSHIP_INVITE_REVOKE",
+      targetType: "WORKSPACE",
+      targetId: input.workspaceId,
+      summary: `Invitation revoked for ${outcome.email}`,
+      metadata: { invitationId: input.invitationId },
+    });
+  }
   return { revoked: true };
 }
 
@@ -218,4 +281,3 @@ export async function listPendingInvitations(workspaceId: string) {
     createdAt: i.createdAt.toISOString(),
   }));
 }
-

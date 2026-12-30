@@ -2,6 +2,8 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
+import { ProviderError } from "@/lib/providers/framework";
+import { isValidSolanaAddress } from "@/lib/providers/solana";
 import { resolveVentureAccess } from "@/lib/domain/ventures/access";
 import { z } from "zod";
 
@@ -52,18 +54,32 @@ export const POST = handler(async ({ req, requestId }) => {
     .object({
       inputMint: z.string().min(32).max(64),
       outputMint: z.string().min(32).max(64),
-      amount: z.string().regex(/^\d+$/, "Amount must be a raw integer string"),
+      amount: z.string().regex(/^\d+$/, "Amount must be a raw integer string").max(30),
       slippageBps: z.number().int().min(0).max(3000).default(50),
     })
     .parse(body);
+  if (!isValidSolanaAddress(parsed.inputMint) || !isValidSolanaAddress(parsed.outputMint)) {
+    throw new ApiHttpError("BAD_REQUEST", "Input and output mints must be valid Solana addresses.", false);
+  }
+  if (parsed.inputMint === parsed.outputMint) {
+    throw new ApiHttpError("BAD_REQUEST", "Input and output mints must differ.", false);
+  }
 
   const jup = new JupiterAdapter();
-  const quote = await jup.getQuote({
-    inputMint: parsed.inputMint,
-    outputMint: parsed.outputMint,
-    amount: parsed.amount,
-    slippageBps: parsed.slippageBps,
-  });
+  let quote;
+  try {
+    quote = await jup.getQuote({
+      inputMint: parsed.inputMint,
+      outputMint: parsed.outputMint,
+      amount: parsed.amount,
+      slippageBps: parsed.slippageBps,
+    });
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      throw new ApiHttpError("PROVIDER_UNAVAILABLE", `Quote provider unavailable (${err.kind}).`, err.retryable);
+    }
+    throw err;
+  }
 
   // Record the quote as a QUOTE_PREVIEW transaction record (never auto-executed)
   const record = await db.transactionRecord.create({

@@ -20,7 +20,7 @@ import {
   toast,
   type BadgeTone,
 } from "@/components/fs";
-import { api, ApiClientError, type ListResponse } from "@/lib/client/api";
+import { api, ApiClientError, type AccountState, type ListResponse } from "@/lib/client/api";
 
 interface RoomSummary {
   id: string;
@@ -48,7 +48,7 @@ const ASSIGNMENT_TONE: Record<string, BadgeTone> = {
   CHANGES_REQUESTED: "danger",
 };
 
-export function ResearchRoomsView() {
+export function ResearchRoomsView({ account }: { account: AccountState }) {
   const qc = useQueryClient();
   const [selected, setSelected] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
@@ -69,6 +69,11 @@ export function ResearchRoomsView() {
     queryFn: () => api.get<RoomDetail>(`/api/v1/rooms/${selected}`),
     enabled: !!selected,
   });
+  const myRole = detail.data?.myRole ?? "";
+  const canPost = ["OWNER", "REVIEWER", "MEMBER"].includes(myRole);
+  const canReview = ["OWNER", "REVIEWER"].includes(myRole);
+  const canManageCollection = canReview;
+  const canAddMembers = myRole === "OWNER";
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["rooms"] });
@@ -150,7 +155,7 @@ export function ResearchRoomsView() {
       {isUpgradeRequired ? (
         <Card>
           <CardContent className="flex flex-col items-start gap-3">
-            <div className="text-sm font-semibold text-ink">Research rooms require the Professional plan</div>
+            <div className="text-sm font-semibold text-ink">Research rooms require the Team plan</div>
             <p className="text-xs leading-relaxed text-ink-muted">
               {rooms.error instanceof Error ? rooms.error.message : "Upgrade your plan to create private team research rooms."}
             </p>
@@ -209,12 +214,16 @@ export function ResearchRoomsView() {
                       </div>
                     ))}
                   </div>
-                  <div className="flex gap-2">
-                    <Input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Message the room" aria-label="Message" maxLength={4000} />
-                    <Button size="sm" disabled={!message.trim()} loading={postMessage.isPending} onClick={() => postMessage.mutate()}>
-                      Send
-                    </Button>
-                  </div>
+                  {canPost ? (
+                    <div className="flex gap-2">
+                      <Input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Message the room" aria-label="Message" maxLength={4000} />
+                      <Button size="sm" disabled={!message.trim()} loading={postMessage.isPending} onClick={() => postMessage.mutate()}>
+                        Send
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-ink-muted">Viewers can read the room but cannot post messages.</p>
+                  )}
                 </CardContent>
               </Card>
 
@@ -229,12 +238,14 @@ export function ResearchRoomsView() {
                       </li>
                     ))}
                   </ul>
-                  <div className="flex gap-2">
-                    <Input value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="Workspace member email" aria-label="Invite email" type="email" />
-                    <Button size="sm" variant="outline" disabled={!inviteEmail} loading={invite.isPending} onClick={() => invite.mutate()}>
-                      Add
-                    </Button>
-                  </div>
+                  {canAddMembers ? (
+                    <div className="flex gap-2">
+                      <Input value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="Workspace member email" aria-label="Invite email" type="email" />
+                      <Button size="sm" variant="outline" disabled={!inviteEmail} loading={invite.isPending} onClick={() => invite.mutate()}>
+                        Add
+                      </Button>
+                    </div>
+                  ) : null}
                 </CardContent>
               </Card>
 
@@ -248,7 +259,7 @@ export function ResearchRoomsView() {
                         <span>
                           {c.venture.name} <span className="fs-data text-2xs text-ink-faint">/{c.venture.slug}</span>
                         </span>
-                        {["OWNER", "REVIEWER"].includes(detail.data.myRole) && (
+                        {canManageCollection && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -261,7 +272,7 @@ export function ResearchRoomsView() {
                       </li>
                     ))}
                   </ul>
-                  {["OWNER", "REVIEWER"].includes(detail.data.myRole) && (
+                  {canManageCollection && (
                     <div className="flex gap-2">
                       <Select
                         value={ventureToAdd}
@@ -283,35 +294,40 @@ export function ResearchRoomsView() {
                   <div className="text-sm font-semibold text-ink">Assignments &amp; approvals</div>
                   {detail.data.assignments.length === 0 && <p className="text-xs text-ink-muted">No assignments yet.</p>}
                   <ul className="flex flex-col gap-2">
-                    {detail.data.assignments.map((a) => (
-                      <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--fs-border)] p-2">
-                        <div className="min-w-0">
-                          <div className="text-xs text-ink">{a.title}</div>
-                          {a.resolutionNote && <div className="text-2xs text-ink-muted">{a.resolutionNote}</div>}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Badge tone={ASSIGNMENT_TONE[a.status] ?? "neutral"} dot>{a.status.replace("_", " ").toLowerCase()}</Badge>
-                          {a.status === "OPEN" && <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "IN_PROGRESS" })}>Start</Button>}
-                          {a.status === "IN_PROGRESS" && <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "SUBMITTED" })}>Submit</Button>}
-                          {a.status === "SUBMITTED" && (
-                            <>
-                              <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "APPROVED" })}>Approve</Button>
-                              <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "CHANGES_REQUESTED" })}>Request changes</Button>
-                            </>
-                          )}
-                          {a.status === "CHANGES_REQUESTED" && (
-                            <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "IN_PROGRESS" })}>Resume</Button>
-                          )}
-                        </div>
-                      </li>
-                    ))}
+                    {detail.data.assignments.map((a) => {
+                      const canProgress = a.assigneeId === account.userId || canReview;
+                      return (
+                        <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--fs-border)] p-2">
+                          <div className="min-w-0">
+                            <div className="text-xs text-ink">{a.title}</div>
+                            {a.resolutionNote && <div className="text-2xs text-ink-muted">{a.resolutionNote}</div>}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge tone={ASSIGNMENT_TONE[a.status] ?? "neutral"} dot>{a.status.replace("_", " ").toLowerCase()}</Badge>
+                            {a.status === "OPEN" && canProgress && <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "IN_PROGRESS" })}>Start</Button>}
+                            {a.status === "IN_PROGRESS" && canProgress && <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "SUBMITTED" })}>Submit</Button>}
+                            {a.status === "SUBMITTED" && canReview && (
+                              <>
+                                <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "APPROVED" })}>Approve</Button>
+                                <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "CHANGES_REQUESTED" })}>Request changes</Button>
+                              </>
+                            )}
+                            {a.status === "CHANGES_REQUESTED" && canProgress && (
+                              <Button size="sm" variant="outline" onClick={() => moveTask.mutate({ id: a.id, status: "IN_PROGRESS" })}>Resume</Button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
-                  <div className="flex gap-2">
-                    <Input value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="New assignment title" aria-label="Assignment title" maxLength={200} />
-                    <Button size="sm" disabled={taskTitle.trim().length < 2} loading={createTask.isPending} onClick={() => createTask.mutate()}>
-                      Assign
-                    </Button>
-                  </div>
+                  {canReview ? (
+                    <div className="flex gap-2">
+                      <Input value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="New assignment title" aria-label="Assignment title" maxLength={200} />
+                      <Button size="sm" disabled={taskTitle.trim().length < 2} loading={createTask.isPending} onClick={() => createTask.mutate()}>
+                        Assign
+                      </Button>
+                    </div>
+                  ) : null}
                 </CardContent>
               </Card>
             </div>

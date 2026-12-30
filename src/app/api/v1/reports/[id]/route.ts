@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 interface ReportSectionJson {
   id: string;
@@ -21,9 +22,9 @@ export const GET = handler(async ({ req, requestId }) => {
         id: report.id,
         title: report.title,
         validationStatus: report.validationStatus,
-        validationIssues: report.validationIssues ? (JSON.parse(report.validationIssues) as string[]) : [],
-        sections: JSON.parse(report.sectionsJson) as ReportSectionJson[],
-        citations: JSON.parse(report.citationsJson),
+        validationIssues: report.validationIssues ? safeJsonParse<string[]>(report.validationIssues, []) : [],
+        sections: safeJsonParse<ReportSectionJson[]>(report.sectionsJson, []),
+        citations: safeJsonParse<Record<string, unknown>>(report.citationsJson, {}),
         createdAt: report.createdAt.toISOString(),
       },
       requestId

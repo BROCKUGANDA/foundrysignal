@@ -272,6 +272,10 @@ export interface EvmAttestationResult {
   error: string | null;
 }
 
+function isAmbiguousEvmError(message: string): boolean {
+  return /already known|already imported|known transaction|nonce too low|replacement transaction underpriced|timeout|timed out|network|fetch|ECONN|socket|429|5\d\d/i.test(message);
+}
+
 export async function submitEvmAttestation(input: {
   userId: string;
   id: string;
@@ -288,80 +292,93 @@ export async function submitEvmAttestation(input: {
   await assertEvmAttestationMatches(input.signedTransaction, record, chainId);
   const client = createPublicClient({ chain: { id: chainId, name: `eip155:${chainId}`, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpcUrl] } } }, transport: http(rpcUrl) });
 
+  const recheck = async (hash: Hex): Promise<{ status: string; error: string | null }> => {
+    try {
+      const receipt = await client.waitForTransactionReceipt({ hash, confirmations: 1, timeout: 60_000 });
+      return {
+        status: receipt.status === "success" ? "CONFIRMED" : "FAILED",
+        error: receipt.status === "success" ? null : "Transaction reverted.",
+      };
+    } catch (err) {
+      return { status: "UNCERTAIN", error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  const resultFor = (status: string, transactionHash: string | null, error: string | null): EvmAttestationResult => ({
+    id: record.id,
+    status,
+    transactionHash,
+    explorerUrl: null,
+    error,
+  });
+
   // Already broadcast once: re-check the receipt instead of re-sending.
   if (record.signature) {
-    let status = "SUBMITTED";
-    let error: string | null = null;
-    try {
-      const receipt = await client.waitForTransactionReceipt({
-        hash: record.signature as Hex,
-        confirmations: 1,
-        timeout: 60_000,
-      });
-      status = receipt.status === "success" ? "CONFIRMED" : "FAILED";
-      if (receipt.status !== "success") error = "Transaction reverted.";
-    } catch (err) {
-      // The transaction was already broadcast: a receipt timeout is not a
-      // failure. Keep it UNCERTAIN so a later call re-checks the same hash.
-      status = "UNCERTAIN";
-      error = err instanceof Error ? err.message : String(err);
-    }
-    await db.onchainAttestation.update({ where: { id: record.id }, data: { status, error } });
-    return {
-      id: record.id,
-      status,
-      transactionHash: record.signature,
-      explorerUrl: null,
-      error,
-    };
+    const outcome = await recheck(record.signature as Hex);
+    await db.onchainAttestation.updateMany({
+      where: { id: record.id, signature: record.signature },
+      data: { status: outcome.status, error: outcome.error },
+    });
+    return resultFor(outcome.status, record.signature, outcome.error);
   }
 
-  // The transaction hash is deterministic from the signed bytes: compute and
-  // persist it BEFORE broadcasting, so a dropped connection after the node
-  // accepted the tx cannot lead to a re-broadcast of a different attempt.
+  // The transaction hash is deterministic from the signed bytes: persist it
+  // before broadcasting, and only the conditional claim winner broadcasts.
   const hash = keccak256(input.signedTransaction as Hex);
-  await db.onchainAttestation.update({
-    where: { id: record.id },
+  const claim = await db.onchainAttestation.updateMany({
+    where: {
+      id: record.id,
+      userId: input.userId,
+      chain: "EVM",
+      signature: null,
+      status: { notIn: ["CONFIRMED", "FAILED"] },
+    },
     data: { status: "SUBMITTED", signature: hash },
   });
+  if (claim.count !== 1) {
+    const latest = await db.onchainAttestation.findUnique({ where: { id: record.id } });
+    if (!latest) throw new ApiHttpError("NOT_FOUND", "EVM attestation not found for this account.", false);
+    if (latest.signature) {
+      const outcome = await recheck(latest.signature as Hex);
+      await db.onchainAttestation.updateMany({
+        where: { id: latest.id, signature: latest.signature },
+        data: { status: outcome.status, error: outcome.error },
+      });
+      return resultFor(outcome.status, latest.signature, outcome.error);
+    }
+    return resultFor(latest.status, latest.signature, latest.error);
+  }
+
   try {
     await client.sendRawTransaction({ serializedTransaction: input.signedTransaction as Hex });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // "Already known" means the earlier broadcast did land; keep SUBMITTED so
-    // the next call resolves it by receipt instead of re-sending.
-    if (/already known|already imported|known transaction/i.test(message)) {
-      throw new ApiHttpError("CONFLICT", "Transaction was already broadcast; re-submit to check its receipt.", true);
+    if (isAmbiguousEvmError(message)) {
+      const outcome = await recheck(hash);
+      if (outcome.status === "CONFIRMED" || outcome.status === "FAILED") {
+        await db.onchainAttestation.updateMany({
+          where: { id: record.id, signature: hash },
+          data: { status: outcome.status, error: outcome.error },
+        });
+        return resultFor(outcome.status, hash, outcome.error);
+      }
+      await db.onchainAttestation.updateMany({
+        where: { id: record.id, signature: hash },
+        data: { status: "UNCERTAIN", error: message },
+      });
+      throw new ApiHttpError("PROVIDER_UNAVAILABLE", `EVM RPC outcome is uncertain: ${message}. Retry to check the receipt.`, true);
     }
-    await db.onchainAttestation.update({
-      where: { id: record.id },
+    await db.onchainAttestation.updateMany({
+      where: { id: record.id, signature: hash },
       data: { status: "FAILED", error: message },
     });
     throw new ApiHttpError("PROVIDER_UNAVAILABLE", `EVM RPC rejected the transaction: ${message}`, true);
   }
 
-  let status = "SUBMITTED";
-  let error: string | null = null;
-  try {
-    const receipt = await client.waitForTransactionReceipt({ hash, confirmations: 1, timeout: 60_000 });
-    status = receipt.status === "success" ? "CONFIRMED" : "FAILED";
-    if (receipt.status !== "success") error = "Transaction reverted.";
-  } catch (err) {
-    // Broadcast succeeded; a missing receipt is unknown, not failed.
-    status = "UNCERTAIN";
-    error = err instanceof Error ? err.message : String(err);
-  }
-
-  await db.onchainAttestation.update({
-    where: { id: record.id },
-    data: { status, error },
+  const outcome = await recheck(hash);
+  await db.onchainAttestation.updateMany({
+    where: { id: record.id, signature: hash },
+    data: { status: outcome.status, error: outcome.error },
   });
-
-  return {
-    id: record.id,
-    status,
-    transactionHash: hash,
-    explorerUrl: null,
-    error,
-  };
+  return resultFor(outcome.status, hash, outcome.error);
 }

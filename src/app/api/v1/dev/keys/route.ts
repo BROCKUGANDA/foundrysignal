@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { getEntitlements, planLimit } from "@/lib/domain/billing/entitlements";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { generateApiKey } from "@/lib/api/auth";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { z } from "zod";
 
 /**
@@ -57,20 +58,22 @@ export const POST = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("PAYMENT_REQUIRED", "API access is not included in your plan. Upgrade to a plan with API access.", false);
   }
   const parsed = CreateKeySchema.parse(await req.json().catch(() => ({})));
-  const active = await db.apiKey.count({ where: { workspaceId: ctx.workspaceId, revokedAt: null } });
-  if (active >= 10) {
-    throw new ApiHttpError("CONFLICT", "This workspace already has 10 active API keys. Revoke one first.", false);
-  }
   const key = generateApiKey();
-  const row = await db.apiKey.create({
-    data: {
-      userId: ctx.userId,
-      workspaceId: ctx.workspaceId,
-      name: parsed.name,
-      prefix: key.prefix,
-      keyHash: key.hash,
-      scopes: parsed.scopes.join(" "),
-    },
+  const row = await withWorkspaceLock(ctx.workspaceId, async (tx) => {
+    const active = await tx.apiKey.count({ where: { workspaceId: ctx.workspaceId, revokedAt: null } });
+    if (active >= 10) {
+      throw new ApiHttpError("CONFLICT", "This workspace already has 10 active API keys. Revoke one first.", false);
+    }
+    return tx.apiKey.create({
+      data: {
+        userId: ctx.userId,
+        workspaceId: ctx.workspaceId,
+        name: parsed.name,
+        prefix: key.prefix,
+        keyHash: key.hash,
+        scopes: parsed.scopes.join(" "),
+      },
+    });
   });
   await recordAudit({
     actorId: ctx.userId,

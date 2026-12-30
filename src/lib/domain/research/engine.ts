@@ -3,7 +3,7 @@
 // prompt-injection stripping + delimiter isolation + server-side citation
 // validation against retrieved evidence. No invented sources or facts.
 
-import { getAiProvider } from "@/lib/providers/ai";
+import { getAiProvider, type AiProvider } from "@/lib/providers/ai";
 import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 import { db } from "@/lib/db";
 import { enqueue } from "@/lib/jobs/queue";
@@ -207,10 +207,21 @@ function safeParseReportJson(raw: string): { sections?: ReportSection[]; sources
 }
 
 /** Executes a research run: retrieval → grounded generation → validation → persist. */
-export async function executeResearchRun(runId: string): Promise<void> {
-  const run = await db.researchRun.findUnique({ where: { id: runId } });
+export async function executeResearchRun(runId: string, deps?: { ai?: AiProvider }): Promise<void> {
+  const run = await db.researchRun.findUnique({
+    where: { id: runId },
+    include: { report: { select: { id: true } } },
+  });
   if (!run) return;
-  await db.researchRun.update({ where: { id: runId }, data: { status: "RUNNING", startedAt: new Date() } });
+  if (run.status === "COMPLETED" || run.report) return;
+
+  // Exactly one worker may claim a QUEUED/FAILED run; a concurrent delivery
+  // or duplicate job becomes a no-op instead of double-charging the model.
+  const claim = await db.researchRun.updateMany({
+    where: { id: runId, status: { in: ["QUEUED", "FAILED"] } },
+    data: { status: "RUNNING", startedAt: new Date(), failureReason: null, finishedAt: null },
+  });
+  if (claim.count !== 1) return;
 
   try {
     const venture = await db.venture.findUnique({ where: { id: run.ventureId } });
@@ -219,7 +230,7 @@ export async function executeResearchRun(runId: string): Promise<void> {
     const evidence = await retrieveEvidence(run.ventureId);
     const { system, user } = buildGroundedPrompt(run.question, evidence);
 
-    const ai = getAiProvider();
+    const ai = deps?.ai ?? getAiProvider();
     const raw = (
       await ai.complete([
         { role: "assistant", content: system },
@@ -280,27 +291,47 @@ export async function executeResearchRun(runId: string): Promise<void> {
 
     const validation = validateCitations(sections, citationMap, evidence);
 
-    const report = await db.researchReport.create({
-      data: {
-        runId,
-        workspaceId: run.workspaceId,
-        ventureId: run.ventureId,
-        title: `Research: ${venture.name} — ${run.question.slice(0, 80)}`,
-        sectionsJson: JSON.stringify(sections),
-        citationsJson: JSON.stringify(citationMap),
-        validationStatus: validation.valid ? "VALID" : "VALIDATION_FAILED",
-        validationIssues: validation.issues.length ? JSON.stringify(validation.issues) : null,
-        createdById: run.userId,
-      },
-    });
+    let report;
+    try {
+      report = await db.researchReport.create({
+        data: {
+          runId,
+          workspaceId: run.workspaceId,
+          ventureId: run.ventureId,
+          title: `Research: ${venture.name} — ${run.question.slice(0, 80)}`,
+          sectionsJson: JSON.stringify(sections),
+          citationsJson: JSON.stringify(citationMap),
+          validationStatus: validation.valid ? "VALID" : "VALIDATION_FAILED",
+          validationIssues: validation.issues.length ? JSON.stringify(validation.issues) : null,
+          createdById: run.userId,
+        },
+      });
+    } catch (err) {
+      if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") {
+        const existing = await db.researchReport.findUnique({ where: { runId } });
+        if (existing) {
+          await db.researchRun.updateMany({
+            where: { id: runId, status: { not: "COMPLETED" } },
+            data: { status: "COMPLETED", finishedAt: new Date() },
+          });
+          return;
+        }
+      }
+      throw err;
+    }
 
     // Best-effort workspace notification; delivery problems never fail the run.
-    void emitWebhookEvent(run.workspaceId, "report.published", {
-      reportId: report.id,
-      runId,
-      ventureId: run.ventureId,
-      validationStatus: report.validationStatus,
-    }).catch(() => undefined);
+    void emitWebhookEvent(
+      run.workspaceId,
+      "report.published",
+      {
+        reportId: report.id,
+        runId,
+        ventureId: run.ventureId,
+        validationStatus: report.validationStatus,
+      },
+      `report.published:${report.id}`,
+    ).catch(() => undefined);
 
     await db.researchRun.update({
       where: { id: runId },
@@ -313,8 +344,8 @@ export async function executeResearchRun(runId: string): Promise<void> {
     });
     console.log(JSON.stringify({ level: "info", component: "research", reportId: report.id, citations: validation.usedCitations.length, valid: validation.valid }));
   } catch (err) {
-    await db.researchRun.update({
-      where: { id: runId },
+    await db.researchRun.updateMany({
+      where: { id: runId, status: { not: "COMPLETED" } },
       data: { status: "FAILED", finishedAt: new Date(), failureReason: String(err).slice(0, 400) },
     });
     console.error(JSON.stringify({ level: "error", component: "research", runId, message: String(err) }));

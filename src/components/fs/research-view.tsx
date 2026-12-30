@@ -29,7 +29,7 @@ import {
   type ResearchRunStatus,
   type SuggestedQuestion,
 } from "@/components/fs";
-import { api, type Capabilities, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
+import { api, type AccountState, type Capabilities, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
 import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
 
@@ -38,6 +38,8 @@ interface RunState {
   question: string;
   status: string;
   failureReason: string | null;
+  ventureId?: string;
+  venture?: { id: string; name: string; slug: string };
   createdAt: string;
   finishedAt: string | null;
   report: { id: string; title: string; validationStatus: string; validationIssues: string[]; sections: ReportData["sections"]; citations: ReportData["citations"] } | null;
@@ -91,36 +93,41 @@ function toReportData(report: NonNullable<RunState["report"]>): ResearchReportDa
   };
 }
 
-export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?: string }) {
+export function ResearchView({ ventureId, runId, account }: { ventureId?: string; runId?: string; account: AccountState }) {
   const navigate = useApp((s) => s.navigate);
   const qc = useQueryClient();
   const [question, setQuestion] = useState("");
   const [against, setAgainst] = useState("");
   const entitlements = useEntitlements();
+  const canRun = ["OWNER", "ADMIN", "ANALYST"].includes(account.workspaceRole);
 
   const ventures = useQuery({ queryKey: ["ventures", "all"], queryFn: () => api.get<ListResponse>("/api/v1/ventures?limit=60") });
-  // URL may carry an id or a slug; the POST body always needs the canonical id.
-  const selectedVenture = ventureId
-    ? ventures.data?.items.find((v) => v.id === ventureId || v.slug === ventureId)?.id
-    : ventures.data?.items[0]?.id;
-
   // Honest capability state: without a configured LLM provider a run fails,
   // so warn before the user waits for one instead of after.
   const caps = useQuery({ queryKey: ["capabilities"], queryFn: () => api.get<Capabilities>("/api/v1/capabilities") });
   const aiUnavailable = caps.data ? caps.data.aiResearch?.available === false : false;
-
-  const runs = useQuery({
-    queryKey: ["research-runs", selectedVenture],
-    queryFn: () =>
-      api.get<RunSummary[]>(selectedVenture ? `/api/v1/research/runs?venture=${selectedVenture}` : "/api/v1/research/runs"),
-    refetchInterval: (q) => (q.state.data?.some((r) => r.status === "QUEUED" || r.status === "RUNNING") ? 3000 : false),
-  });
 
   const run = useQuery({
     queryKey: ["research-run", runId],
     queryFn: () => api.get<RunState>(`/api/v1/research/runs/${runId}`),
     enabled: !!runId,
     refetchInterval: (q) => (q.state.data && (q.state.data.status === "QUEUED" || q.state.data.status === "RUNNING") ? 3000 : false),
+  });
+
+  // URL may carry an id or a slug; the POST body always needs the canonical id.
+  // When a run is open, its own venture wins so the scope selector matches it.
+  const selectedVenture =
+    runId && run.data?.venture?.id
+      ? run.data.venture.id
+      : ventureId
+        ? ventures.data?.items.find((v) => v.id === ventureId || v.slug === ventureId)?.id
+        : ventures.data?.items[0]?.id;
+
+  const runs = useQuery({
+    queryKey: ["research-runs", selectedVenture],
+    queryFn: () =>
+      api.get<RunSummary[]>(selectedVenture ? `/api/v1/research/runs?venture=${selectedVenture}` : "/api/v1/research/runs"),
+    refetchInterval: (q) => (q.state.data?.some((r) => r.status === "QUEUED" || r.status === "RUNNING") ? 3000 : false),
   });
 
   const start = useMutation({
@@ -146,7 +153,9 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
       const a = document.createElement("a");
       a.href = url;
       a.download = `foundrysignal-report-${reportId}.md`;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       URL.revokeObjectURL(url);
       toast.success("Report exported as markdown");
     } catch (e) {
@@ -211,8 +220,16 @@ export function ResearchView({ ventureId, runId }: { ventureId?: string; runId?:
             scopeLabel={selectedVentureName ? `Scoped to ${selectedVentureName}` : undefined}
             placeholder="e.g. What has been shipped and by whom?"
             submitting={start.isPending}
-            disabled={!selectedVenture || aiUnavailable}
-            error={start.isError ? (start.error as Error).message : null}
+            disabled={!selectedVenture || aiUnavailable || !canRun || (question.trim().length > 0 && question.trim().length < 8)}
+            error={
+              start.isError
+                ? (start.error as Error).message
+                : !canRun
+                  ? "Viewers can read research runs but cannot start new ones."
+                  : question.trim().length > 0 && question.trim().length < 8
+                    ? "Question must be at least 8 characters."
+                    : null
+            }
           />
         </CardContent>
       </Card>

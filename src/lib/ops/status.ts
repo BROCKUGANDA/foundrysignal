@@ -14,6 +14,7 @@ import { address, createSolanaRpc } from "@solana/kit";
 import { db } from "@/lib/db";
 import { probeEndpoint } from "@/lib/solana/mainnet";
 import { networkProfile } from "@/lib/solana/networks";
+import { attestationConfig } from "@/lib/solana/attestation";
 
 export type OpsStatus = "PASS" | "WARN" | "FAIL";
 
@@ -39,6 +40,7 @@ export interface ProgramState {
   executable: boolean;
   owner: string | null;
   error: string | null;
+  missingEnv?: string[];
 }
 
 /** Host/process resource snapshot. Null values mean "could not be measured", never zero. */
@@ -316,12 +318,15 @@ export function evaluateOps(snapshot: OpsSnapshot): OpsEvaluation {
   }
 
   if (!snapshot.solanaProgram || !snapshot.solanaProgram.configured) {
+    const missing = snapshot.solanaProgram?.missingEnv?.join(", ");
     add({
       id: "solana-program",
-      title: "Solana program deployed",
+      title: "Solana attestation program deployed",
       status: "WARN",
-      detail: "EVIDENCE_REGISTRY_PROGRAM_ID is not set; attestations fail closed.",
-      remediation: "Deploy programs/evidence-registry and set the id, or accept the disabled surface.",
+      detail: missing
+        ? `Attestation configuration incomplete: ${missing}.`
+        : "EVIDENCE_REGISTRY_PROGRAM_ID / SAS configuration is not set; attestations fail closed.",
+      remediation: "Set SAS_CREDENTIAL and SAS_SCHEMA (and SAS_PROGRAM_ID if overriding the default), or accept the disabled surface.",
     });
   } else if (!snapshot.solanaProgram.found || !snapshot.solanaProgram.executable) {
     add({
@@ -404,9 +409,19 @@ async function readBackupState(): Promise<BackupState | null> {
 }
 
 async function probeSolanaProgram(): Promise<ProgramState | null> {
-  const programId = process.env.EVIDENCE_REGISTRY_PROGRAM_ID?.trim();
-  if (!programId) return { configured: false, found: false, executable: false, owner: null, error: null };
-  const network = (process.env.SOLANA_ATTESTATION_NETWORK ?? "devnet").trim().toLowerCase();
+  const config = attestationConfig();
+  if (!config.configured || !config.programId) {
+    return {
+      configured: false,
+      found: false,
+      executable: false,
+      owner: null,
+      error: null,
+      missingEnv: config.missingEnv,
+    };
+  }
+  const programId = config.programId;
+  const network = config.network;
   const profile = network === "mainnet-beta" || network === "testnet" || network === "devnet"
     ? networkProfile(network)
     : networkProfile("devnet");
@@ -419,6 +434,7 @@ async function probeSolanaProgram(): Promise<ProgramState | null> {
       executable: !!info.value?.executable,
       owner: info.value ? String(info.value.owner) : null,
       error: null,
+      missingEnv: [],
     };
   } catch (err) {
     return {

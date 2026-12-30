@@ -4,6 +4,7 @@ import { ApiHttpError, handler, ok } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { canonicalizeChainAddress, getChainConfig } from "@/lib/chains/registry";
+import { assertVentureVisible, findVisibleVenture } from "@/lib/domain/ventures/access";
 import { collectionPriorityForWorkspace, enqueue } from "@/lib/jobs/queue";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -23,16 +24,14 @@ function parsePayload(value: string): unknown {
 
 /** Lists evidence-backed chain assets associated with a public venture dossier. */
 export const GET = handler(async ({ req, requestId }) => {
-  await requireAuth();
+  const ctx = await requireAuth();
   const ventureSlug = req.nextUrl.searchParams.get("ventureSlug");
   const parsedSlug = z.string().min(1).max(160).safeParse(ventureSlug);
   if (!parsedSlug.success) throw new ApiHttpError("VALIDATION_FAILED", "A ventureSlug is required.", false);
 
-  const venture = await db.venture.findFirst({
-    where: { slug: parsedSlug.data, visibility: "PUBLIC" },
-    select: { id: true },
-  });
-  if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  const visible = await findVisibleVenture(ctx, parsedSlug.data);
+  if (!visible) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  const venture = visible.venture;
 
   const associations = await db.ventureChainAsset.findMany({
     where: { ventureId: venture.id, endedAt: null },
@@ -102,11 +101,12 @@ export const POST = handler(async ({ req, requestId }) => {
   const quota = await rateLimit({ key: `chain-asset-association:${ctx.userId}`, limit: 6, windowMs: 60_000 });
   if (!quota.allowed) throw new ApiHttpError("RATE_LIMITED", "Too many chain asset associations. Try again shortly.", true);
 
-  const venture = await db.venture.findFirst({
-    where: { slug: parsed.data.ventureSlug, visibility: "PUBLIC" },
-    select: { id: true, slug: true, name: true },
+  const venture = await db.venture.findUnique({
+    where: { slug: parsed.data.ventureSlug },
+    select: { id: true, slug: true, name: true, visibility: true, workspaceId: true },
   });
   if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+  await assertVentureVisible(ctx, venture);
 
   const createAssociation = () => db.$transaction(async (tx) => {
     const chainAsset = await tx.chainAsset.upsert({
@@ -170,6 +170,7 @@ export const POST = handler(async ({ req, requestId }) => {
     await tx.auditEvent.create({
       data: {
         actorId: ctx.userId,
+        workspaceId: ctx.workspaceId,
         action: "CHAIN_ASSET_ASSOCIATED",
         targetType: "VentureChainAsset",
         targetId: association.id,

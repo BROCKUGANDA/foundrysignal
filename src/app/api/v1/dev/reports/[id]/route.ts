@@ -1,6 +1,7 @@
 import { apiHandler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { hasScope } from "@/lib/api/auth";
 import { db } from "@/lib/db";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 /**
  * Developer API: one validated research report with its citations.
@@ -25,8 +26,8 @@ export const GET = apiHandler(async ({ req, requestId, api }) => {
         id: report.id,
         title: report.title,
         validationStatus: report.validationStatus,
-        sections: JSON.parse(report.sectionsJson),
-        citations: JSON.parse(report.citationsJson),
+        sections: safeJsonParse<unknown[]>(report.sectionsJson, []),
+        citations: safeJsonParse<Record<string, unknown>>(report.citationsJson, {}),
         createdAt: report.createdAt.toISOString(),
       },
       requestId

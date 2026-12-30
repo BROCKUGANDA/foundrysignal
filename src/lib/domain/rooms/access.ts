@@ -34,11 +34,21 @@ export async function requireRoomMember(ctx: AuthContext, roomId: string): Promi
   if (!member && !workspaceAdmin) {
     throw new ApiHttpError("NOT_FOUND", "Research room not found.", false);
   }
-  return { ...ctx, roomId, roomRole: member?.role as RoomRole ?? (ctx.workspaceRole === "OWNER" ? "OWNER" : "REVIEWER") };
+  // Unknown/legacy room roles fail closed to the lowest role. A non-member
+  // workspace OWNER/ADMIN gets room-owner capability for administration.
+  const memberRole: RoomRole | null = member
+    ? Object.prototype.hasOwnProperty.call(ROOM_RANK, member.role)
+      ? (member.role as RoomRole)
+      : "VIEWER"
+    : null;
+  const roomRole: RoomRole = memberRole ?? "OWNER";
+  return { ...ctx, roomId, roomRole };
 }
 
 export function requireRoomRole(room: RoomContext, min: RoomRole): void {
-  if (ROOM_RANK[room.roomRole] < ROOM_RANK[min]) {
+  const rank = Object.prototype.hasOwnProperty.call(ROOM_RANK, room.roomRole) ? ROOM_RANK[room.roomRole] : -1;
+  const minRank = Object.prototype.hasOwnProperty.call(ROOM_RANK, min) ? ROOM_RANK[min] : Number.POSITIVE_INFINITY;
+  if (rank < minRank) {
     throw new ApiHttpError("FORBIDDEN", `Requires ${min} role in this research room.`, false);
   }
 }

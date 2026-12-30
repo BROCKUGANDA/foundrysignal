@@ -20,6 +20,13 @@ export function TermsConsent({ onAccepted }: { onAccepted: (next: AccountState) 
     },
     onError: (e) => toast.apiError("Could not record acceptance", e),
   });
+  const signOut = useMutation({
+    mutationFn: () => api.post("/api/v1/auth/logout"),
+    onSuccess: () => {
+      if (typeof window !== "undefined") window.location.assign("/auth");
+    },
+    onError: (e) => toast.apiError("Could not sign out", e),
+  });
 
   return (
     <div className="mx-auto flex min-h-[60vh] w-full max-w-xl items-center px-4">
@@ -57,6 +64,16 @@ export function TermsConsent({ onAccepted }: { onAccepted: (next: AccountState) 
             onClick={() => accept.mutate()}
           >
             Accept and continue
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            loading={signOut.isPending}
+            disabled={accept.isPending}
+            onClick={() => signOut.mutate()}
+          >
+            Sign out
           </Button>
           <p className="text-2xs text-ink-faint">
             Acceptance is recorded with the version and timestamp. You can sign out and use a different account

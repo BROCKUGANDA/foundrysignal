@@ -577,6 +577,19 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
                     Forgot your password?
                   </Button>
                 )}
+                {mode === "reset" && (
+                  <Button
+                    type="button"
+                    variant="link"
+                    className="w-full justify-center text-xs"
+                    onClick={() => {
+                      setMode("login");
+                      setError(null);
+                    }}
+                  >
+                    Back to sign in
+                  </Button>
+                )}
                 {mode === "request-reset" && (
                   <Button
                     type="button"

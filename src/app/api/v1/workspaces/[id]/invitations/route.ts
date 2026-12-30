@@ -5,8 +5,11 @@ import { db } from "@/lib/db";
 import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { assertSeatAvailable } from "@/lib/domain/workspaces/seats";
+import { emailHash } from "@/lib/auth/session";
 import {
-  createInvitation,
+  prepareInvitation,
+  deliverInvitation,
+  normalizeInviteEmail,
   assertInviteRoleAllowed,
   WORKSPACE_ROLE_VALUES,
 } from "@/lib/domain/workspaces/invitations";
@@ -38,16 +41,18 @@ export const POST = handler(async ({ req, requestId }) => {
   const workspace = await db.workspace.findUnique({ where: { id }, select: { id: true, name: true } });
   if (!workspace) throw new ApiHttpError("NOT_FOUND", "Workspace not found.", false);
 
-  const result = await withWorkspaceLock(workspace.id, async (tx) => {
-    await assertSeatAvailable(tx, workspace.id);
-    return createInvitation({
+  const normalizedEmail = normalizeInviteEmail(parsed.data.email);
+  const prepared = await withWorkspaceLock(workspace.id, async (tx) => {
+    await assertSeatAvailable(tx, workspace.id, { excludeEmailHash: emailHash(normalizedEmail) });
+    return prepareInvitation(tx, {
       workspaceId: workspace.id,
       workspaceName: workspace.name,
-      email: parsed.data.email,
+      email: normalizedEmail,
       role: parsed.data.role,
       createdById: ctx.userId,
     });
   });
+  const result = await deliverInvitation(prepared, ctx.userId);
 
   return { payload: ok(result, requestId), status: 201 };
 });

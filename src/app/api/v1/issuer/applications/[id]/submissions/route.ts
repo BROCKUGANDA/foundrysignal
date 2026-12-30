@@ -2,7 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
-import { VENTURE_CATEGORIES } from "@/lib/domain/ventures/service";
+import { VENTURE_CATEGORIES, normalizeWebsite } from "@/lib/domain/ventures/service";
 import { z } from "zod";
 
 /**
@@ -28,7 +28,12 @@ const SubmitSchema = z.object({
       name: z.string().min(2).max(120).optional(),
       tagline: z.string().max(200).optional(),
       description: z.string().max(2000).optional(),
-      website: z.string().url().max(500).optional(),
+      website: z
+        .string()
+        .url()
+        .max(500)
+        .refine((value) => normalizeWebsite(value) !== null, "Website must be a public http(s) URL with a domain.")
+        .optional(),
       category: z.enum(VENTURE_CATEGORIES).optional(),
       logoUrl: z.string().url().max(500).optional(),
     })

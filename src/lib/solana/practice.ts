@@ -23,7 +23,7 @@ import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { isValidSolanaAddress } from "@/lib/providers/solana";
 import { explorerTxUrl, networkProfile, practiceNetworks, type SolanaNetwork } from "./networks";
-import { confirmSignature } from "./confirm";
+import { confirmSignature, isAmbiguousSolanaSendError, sendRawSolanaTransaction, type ConfirmationOutcome } from "./confirm";
 import { assertSingleInstruction, decodeWireTransaction } from "./wire";
 
 export const PRACTICE_MAX_LAMPORTS = 50_000_000n; // 0.05 SOL
@@ -200,11 +200,19 @@ export interface PracticeTransferResult {
   error: string | null;
 }
 
-export async function submitPracticeTransfer(input: {
-  userId: string;
-  id: string;
-  signedTransaction: string;
-}): Promise<PracticeTransferResult> {
+export interface PracticeSubmitDeps {
+  sendTransaction?: (rpcUrl: string, signedTransaction: string) => Promise<string>;
+  confirm?: (rpcUrl: string, signature: string, lastValidBlockHeight?: bigint) => Promise<ConfirmationOutcome>;
+}
+
+export async function submitPracticeTransfer(
+  input: {
+    userId: string;
+    id: string;
+    signedTransaction: string;
+  },
+  deps?: PracticeSubmitDeps,
+): Promise<PracticeTransferResult> {
   const record = await db.practiceTransaction.findFirst({ where: { id: input.id, userId: input.userId } });
   if (!record) throw new ApiHttpError("NOT_FOUND", "Practice transfer not found for this account.", false);
   if (record.status === "CONFIRMED" || record.status === "FAILED" || record.status === "EXPIRED") {
@@ -221,66 +229,86 @@ export async function submitPracticeTransfer(input: {
     throw new ApiHttpError("VALIDATION_FAILED", "signedTransaction must be base64 wire bytes.", false);
   }
   assertPracticeNetwork(record.network);
+  const decoded = decodeWireTransaction(input.signedTransaction);
+  if (!decoded.signature) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed transaction is missing a signature.", false);
+  }
   assertPracticeTransferMatches(input.signedTransaction, record);
 
   const profile = networkProfile(record.network as SolanaNetwork);
-  const rpc = createSolanaRpc(profile.rpcUrl);
+  const confirm = deps?.confirm ?? ((url: string, sig: string, height?: bigint) => confirmSignature(url, sig, height));
+  const send = deps?.sendTransaction ?? sendRawSolanaTransaction;
+  const resultFor = (status: string, signature: string | null, error: string | null): PracticeTransferResult => ({
+    id: record.id,
+    network: profile.network,
+    status,
+    signature,
+    explorerUrl: signature ? explorerTxUrl(profile.network, signature) : null,
+    error,
+  });
 
-  // Already broadcast once: never re-send the same bytes (the RPC would reject
-  // the duplicate signature and we would wrongly mark it FAILED). Re-confirm.
+  // Already broadcast once: never re-send the same bytes. Re-confirm.
   if (record.signature) {
-    const outcome = await confirmSignature(profile.rpcUrl, record.signature, record.lastValidBlockHeight);
-    await db.practiceTransaction.update({
-      where: { id: record.id },
+    const outcome = await confirm(profile.rpcUrl, record.signature, record.lastValidBlockHeight);
+    await db.practiceTransaction.updateMany({
+      where: { id: record.id, signature: record.signature },
       data: { status: outcome.status, error: outcome.error },
     });
-    return {
-      id: record.id,
-      network: profile.network,
-      status: outcome.status,
-      signature: record.signature,
-      explorerUrl: explorerTxUrl(profile.network, record.signature),
-      error: outcome.error,
-    };
+    return resultFor(outcome.status, record.signature, outcome.error);
   }
 
-  let signature: string;
+  const signature = decoded.signature;
+  const claim = await db.practiceTransaction.updateMany({
+    where: {
+      id: record.id,
+      userId: input.userId,
+      status: { notIn: ["CONFIRMED", "FAILED", "EXPIRED"] },
+      signature: null,
+    },
+    data: { status: "SUBMITTED", signature },
+  });
+  if (claim.count !== 1) {
+    const latest = await db.practiceTransaction.findUnique({ where: { id: record.id } });
+    if (!latest) throw new ApiHttpError("NOT_FOUND", "Practice transfer not found for this account.", false);
+    if (latest.signature) {
+      const outcome = await confirm(profile.rpcUrl, latest.signature, latest.lastValidBlockHeight);
+      await db.practiceTransaction.updateMany({
+        where: { id: latest.id, signature: latest.signature },
+        data: { status: outcome.status, error: outcome.error },
+      });
+      return resultFor(outcome.status, latest.signature, outcome.error);
+    }
+    return resultFor(latest.status, latest.signature, latest.error);
+  }
+
   try {
-    signature = await rpc
-      .sendTransaction(input.signedTransaction as Parameters<typeof rpc.sendTransaction>[0], {
-        encoding: "base64",
-        preflightCommitment: "confirmed",
-        maxRetries: 0n,
-      })
-      .send();
+    await send(profile.rpcUrl, input.signedTransaction);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await db.practiceTransaction.update({
-      where: { id: record.id },
+    if (isAmbiguousSolanaSendError(message)) {
+      await db.practiceTransaction.updateMany({
+        where: { id: record.id, signature, status: "SUBMITTED" },
+        data: { status: "SUBMITTED", error: message },
+      });
+      throw new ApiHttpError(
+        "PROVIDER_UNAVAILABLE",
+        `The ${profile.label} RPC outcome is uncertain: ${message}. Retry to check confirmation.`,
+        true,
+      );
+    }
+    await db.practiceTransaction.updateMany({
+      where: { id: record.id, signature },
       data: { status: "FAILED", error: message },
     });
     throw new ApiHttpError("PROVIDER_UNAVAILABLE", `The ${profile.label} RPC rejected the transfer: ${message}`, true);
   }
 
-  await db.practiceTransaction.update({
-    where: { id: record.id },
-    data: { status: "SUBMITTED", signature },
-  });
-
-  const outcome = await confirmSignature(profile.rpcUrl, signature, record.lastValidBlockHeight);
-  await db.practiceTransaction.update({
-    where: { id: record.id },
+  const outcome = await confirm(profile.rpcUrl, signature, record.lastValidBlockHeight);
+  await db.practiceTransaction.updateMany({
+    where: { id: record.id, signature },
     data: { status: outcome.status, error: outcome.error },
   });
-
-  return {
-    id: record.id,
-    network: profile.network,
-    status: outcome.status,
-    signature,
-    explorerUrl: explorerTxUrl(profile.network, signature),
-    error: outcome.error,
-  };
+  return resultFor(outcome.status, signature, outcome.error);
 }
 
 export interface PracticeTransferRow {

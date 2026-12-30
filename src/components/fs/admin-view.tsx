@@ -915,8 +915,8 @@ function IssuerReviewSection() {
                   </div>
                   <p className="mt-1 text-ink-muted">{a.justification}</p>
                   <div className="mt-2 flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => decide.mutate({ target: "application", id: a.id, status: "APPROVED" })}>Approve</Button>
-                    <Button size="sm" variant="ghost" onClick={() => decide.mutate({ target: "application", id: a.id, status: "REJECTED" })}>Reject</Button>
+                    <Button size="sm" variant="outline" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "APPROVED" })}>Approve</Button>
+                    <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "REJECTED" })}>Reject</Button>
                   </div>
                 </li>
               ))}
@@ -936,8 +936,8 @@ function IssuerReviewSection() {
                   {s.message && <p className="mt-1 text-ink-muted">{s.message}</p>}
                   {Object.keys(s.fields).length > 0 && <pre className="mt-1 overflow-x-auto text-2xs text-ink-faint">{JSON.stringify(s.fields, null, 2)}</pre>}
                   <div className="mt-2 flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => decide.mutate({ target: "submission", id: s.id, status: "APPROVED" })}>Approve</Button>
-                    <Button size="sm" variant="ghost" onClick={() => decide.mutate({ target: "submission", id: s.id, status: "REJECTED" })}>Reject</Button>
+                    <Button size="sm" variant="outline" disabled={decide.isPending} onClick={() => decide.mutate({ target: "submission", id: s.id, status: "APPROVED" })}>Approve</Button>
+                    <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ target: "submission", id: s.id, status: "REJECTED" })}>Reject</Button>
                   </div>
                 </li>
               ))}

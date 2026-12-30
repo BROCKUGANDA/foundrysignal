@@ -44,18 +44,25 @@ export async function getSeatUsage(ctx: AuthContext): Promise<SeatUsage> {
 /** Throws 402 when adding one more member/invitation would exceed the plan seat cap. */
 export async function assertSeatAvailable(
   tx: Prisma.TransactionClient,
-  workspaceId: string
+  workspaceId: string,
+  opts?: { excludeInvitationId?: string; excludeEmailHash?: string }
 ): Promise<{ limit: number; used: number }> {
   const entitlements = await getEntitlements(workspaceId);
   const limit = planLimit(entitlements, "seats");
   if (limit === 0) {
     throw new ApiHttpError("PAYMENT_REQUIRED", "Workspace seats are not included in this plan.", false, { feature: "seats" });
   }
+  const pendingWhere: Prisma.MembershipInvitationWhereInput = {
+    workspaceId,
+    acceptedAt: null,
+    revokedAt: null,
+    expiresAt: { gt: new Date() },
+  };
+  if (opts?.excludeInvitationId) pendingWhere.id = { not: opts.excludeInvitationId };
+  if (opts?.excludeEmailHash) pendingWhere.emailHash = { not: opts.excludeEmailHash };
   const [members, pendingInvitations] = await Promise.all([
     tx.membership.count({ where: { workspaceId } }),
-    tx.membershipInvitation.count({
-      where: { workspaceId, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
-    }),
+    tx.membershipInvitation.count({ where: pendingWhere }),
   ]);
   const used = members + pendingInvitations;
   if (limit !== -1 && used >= limit) {

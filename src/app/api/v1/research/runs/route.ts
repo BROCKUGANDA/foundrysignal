@@ -65,8 +65,14 @@ export const POST = handler(async ({ req, requestId }) => {
         );
       }
     }
+    const staleBefore = new Date(Date.now() - 10 * 60_000);
     const running = await tx.researchRun.count({
-      where: { workspaceId: ctx.workspaceId, ventureId: venture.id, status: { in: ["QUEUED", "RUNNING"] } },
+      where: {
+        workspaceId: ctx.workspaceId,
+        ventureId: venture.id,
+        status: { in: ["QUEUED", "RUNNING"] },
+        createdAt: { gte: staleBefore },
+      },
     });
     if (running >= 1) {
       throw new ApiHttpError("RATE_LIMITED", "A research run for this venture is already in progress. Wait for it to finish.", true);
@@ -82,6 +88,14 @@ export const POST = handler(async ({ req, requestId }) => {
     });
   });
 
-  await enqueueResearchRun(run.id);
+  try {
+    await enqueueResearchRun(run.id);
+  } catch {
+    await db.researchRun.updateMany({
+      where: { id: run.id, status: "QUEUED" },
+      data: { status: "FAILED", finishedAt: new Date(), failureReason: "Could not enqueue the research run." },
+    }).catch(() => undefined);
+    throw new ApiHttpError("PROVIDER_UNAVAILABLE", "Could not queue the research run; try again.", true);
+  }
   return { payload: ok({ runId: run.id, status: run.status }, requestId), status: 202 };
 });

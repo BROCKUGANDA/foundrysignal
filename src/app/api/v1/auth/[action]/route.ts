@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import { z } from "zod";
 import { handler, ApiHttpError } from "@/lib/contracts/http";
 import { acceptTerms, registerUser, loginUser, logoutUser, requestVerificationEmail } from "@/lib/auth/service";
+import { requireAuth } from "@/lib/auth/context";
 import { resolveSession, sha256, emailHash, hashPassword } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { sendPasswordResetEmail } from "@/lib/domain/email/service";
@@ -10,6 +11,8 @@ import { withSerializableRetry } from "@/lib/domain/shared/tx";
 import { clientIp } from "@/lib/auth/client-ip";
 import { verifyMfaChallenge } from "@/lib/auth/mfa";
 import { createWalletChallenge, verifyWalletChallenge } from "@/lib/auth/wallet";
+import { acceptInvitation } from "@/lib/domain/workspaces/invitations";
+import { rateLimit } from "@/lib/rate-limit";
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
 
@@ -27,6 +30,7 @@ const MfaVerifySchema = z.object({
   challenge: z.string().min(16).max(512),
   code: z.string().regex(/^\d{6,8}$/).optional(),
   recoveryCode: z.string().min(8).max(64).optional(),
+  workspaceId: z.string().min(1).max(64).optional(),
 });
 const WalletChallengeSchema = z.object({
   address: z.string().min(32).max(44),
@@ -68,6 +72,11 @@ async function verifyEmailToken(body: unknown) {
   if (!record || record.action !== "VERIFY_EMAIL") {
     throw new ApiHttpError("VALIDATION_FAILED", "Invalid verification token.", false);
   }
+  const account = await db.user.findUnique({ where: { emailHash: emailHash(record.identifier) } });
+  if (!account) throw new ApiHttpError("VALIDATION_FAILED", "Invalid verification token.", false);
+  if (account.status !== "ACTIVE") {
+    throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
+  }
   if (record.usedAt) return { verified: true, alreadyUsed: true };
   if (record.expires < new Date()) {
     throw new ApiHttpError("VALIDATION_FAILED", "This verification link has expired. Register again to receive a fresh one.", false);
@@ -78,7 +87,7 @@ async function verifyEmailToken(body: unknown) {
       data: { usedAt: new Date() },
     });
     if (claim.count === 0) return { alreadyUsed: true, userId: null as string | null };
-    const user = await tx.user.findUnique({ where: { emailHash: emailHash(record.identifier) } });
+    const user = await tx.user.findUnique({ where: { id: account.id } });
     if (user && !user.emailVerifiedAt) {
       await tx.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
       return { alreadyUsed: false, userId: user.id };
@@ -144,6 +153,8 @@ async function requestPasswordReset(body: unknown) {
   const parsed = RequestResetSchema.safeParse(body);
   if (!parsed.success) throw new ApiHttpError("VALIDATION_FAILED", "A valid email address is required.", false);
   const email = z.string().email().parse(parsed.data.email.trim().toLowerCase());
+  const throttle = await rateLimit({ key: `reset:${emailHash(email)}`, limit: 3, windowMs: 15 * 60 * 1000 });
+  if (!throttle.allowed) return { sent: true };
   const user = await db.user.findUnique({ where: { emailHash: emailHash(email) } });
   if (user && user.status === "ACTIVE") {
     const token = randomBytes(32).toString("base64url");
@@ -238,7 +249,14 @@ export const POST = handler(async ({ req, requestId }) => {
     const session = await resolveSession();
     if (!session) throw new ApiHttpError("UNAUTHENTICATED", "Authentication required.", false);
     const result = await acceptTerms(session.userId, body);
-    return { payload: { success: true, data: result, metadata: meta(requestId) } };
+    const ctx = await requireAuth({ allowUnacceptedTerms: true });
+    return {
+      payload: {
+        success: true,
+        data: { ...result, workspaceRole: ctx.workspaceRole, activeWorkspaceId: ctx.workspaceId },
+        metadata: meta(requestId),
+      },
+    };
   }
   if (action === "mfa-challenge") {
     // Used only after an OAuth sign-in that needs a second factor: the
@@ -256,13 +274,41 @@ export const POST = handler(async ({ req, requestId }) => {
     if (!parsed.success) {
       throw new ApiHttpError("VALIDATION_FAILED", "A challenge and a six-digit code or a recovery code are required.", false);
     }
+    const jar = await cookies();
+    const mfaWorkspace = jar.get("fs_mfa_workspace")?.value;
+    const pendingInvite = jar.get("fs_pending_invite")?.value;
     const result = await verifyMfaChallenge({
       challenge: parsed.data.challenge,
       code: parsed.data.code,
       recoveryCode: parsed.data.recoveryCode,
       ip: clientIp(req),
+      workspaceId: mfaWorkspace || parsed.data.workspaceId,
     });
-    return { payload: { success: true, data: result, metadata: meta(requestId) } };
+    let inviteAccepted = false;
+    let workspaceId = result.workspaceId;
+    if (pendingInvite) {
+      try {
+        const accepted = await acceptInvitation({
+          userId: result.userId,
+          userEmailHash: result.userEmailHash,
+          sessionId: result.sessionId,
+          token: pendingInvite,
+        });
+        inviteAccepted = true;
+        workspaceId = accepted.workspaceId;
+      } catch (err) {
+        console.info(JSON.stringify({ level: "info", component: "auth", message: `pending invitation acceptance failed after MFA: ${String(err)}` }));
+      }
+    }
+    jar.delete("fs_mfa_workspace");
+    jar.delete("fs_pending_invite");
+    return {
+      payload: {
+        success: true,
+        data: { userId: result.userId, workspaceId, method: result.method, inviteAccepted },
+        metadata: meta(requestId),
+      },
+    };
   }
   return {
     payload: {

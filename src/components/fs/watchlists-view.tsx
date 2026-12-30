@@ -21,7 +21,7 @@ import {
   Select,
   toast,
 } from "@/components/fs";
-import { api } from "@/lib/client/api";
+import { api, type AccountState } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
 
 interface Watchlist {
@@ -56,9 +56,10 @@ const ALERT_KINDS = [
 
 const ALERT_KIND_OPTIONS = ALERT_KINDS.map(([value, label]) => ({ value, label }));
 
-export function WatchlistsView() {
+export function WatchlistsView({ account }: { account: AccountState }) {
   const navigate = useApp((s) => s.navigate);
   const qc = useQueryClient();
+  const canEdit = ["OWNER", "ADMIN", "ANALYST"].includes(account.workspaceRole);
   const [newName, setNewName] = useState("");
   const [alertVenture, setAlertVenture] = useState("");
   const [alertKind, setAlertKind] = useState("RELEASE_PUBLISHED");
@@ -111,7 +112,21 @@ export function WatchlistsView() {
     onError: (e) => toast.apiError("Alert rule not deleted", e),
   });
 
+  const markAllRead = useMutation({
+    mutationFn: () => api.patch<{ updated: number }>("/api/v1/alerts/events", { all: true }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["alert-events"] });
+      void qc.invalidateQueries({ queryKey: ["alerts-unread"] });
+      toast.success("Alert events marked read");
+    },
+    onError: (e) => toast.apiError("Alert events not marked read", e),
+  });
+
   const ventureOptions = (ventures.data?.items ?? []).map((v) => ({ value: v.id, label: v.name }));
+  const thresholdValue = Number(marketThreshold);
+  const thresholdValid =
+    alertKind !== "MARKET_MOVE" ||
+    (Number.isFinite(thresholdValue) && thresholdValue >= 0.1 && thresholdValue <= 10000);
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
@@ -124,30 +139,34 @@ export function WatchlistsView() {
       </header>
 
       <SectionShell title="Watchlists" glyph="evidence" id="fs-watchlists">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="w-48">
-            <label htmlFor="wl-name" className="fs-sr-only">
-              New watchlist name
-            </label>
-            <Input
-              id="wl-name"
+        {canEdit ? (
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="w-48">
+              <label htmlFor="wl-name" className="fs-sr-only">
+                New watchlist name
+              </label>
+              <Input
+                id="wl-name"
+                size="sm"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="New watchlist name"
+              />
+            </div>
+            <Button
               size="sm"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="New watchlist name"
-            />
+              onClick={() => createList.mutate()}
+              disabled={!newName.trim() || createList.isPending}
+              loading={createList.isPending}
+              loadingLabel="Creating watchlist"
+            >
+              <Icon name="plus" size={13} />
+              Create
+            </Button>
           </div>
-          <Button
-            size="sm"
-            onClick={() => createList.mutate()}
-            disabled={!newName.trim() || createList.isPending}
-            loading={createList.isPending}
-            loadingLabel="Creating watchlist"
-          >
-            <Icon name="plus" size={13} />
-            Create
-          </Button>
-        </div>
+        ) : (
+          <p className="text-xs text-ink-muted">Read-only: watchlist changes require an analyst, admin, or owner workspace role.</p>
+        )}
 
         {watchlists.isLoading && <LoadingState kind="card" rows={2} label="Watchlists loading" />}
         {watchlists.isError && (
@@ -189,14 +208,16 @@ export function WatchlistsView() {
                         >
                           {i.name}
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Remove ${i.name} from ${w.name}`}
-                          onClick={() => removeItem.mutate({ watchlistId: w.id, ventureId: i.ventureId })}
-                        >
-                          <Icon name="trash" size={13} />
-                        </Button>
+                        {canEdit ? (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Remove ${i.name} from ${w.name}`}
+                            onClick={() => removeItem.mutate({ watchlistId: w.id, ventureId: i.ventureId })}
+                          >
+                            <Icon name="trash" size={13} />
+                          </Button>
+                        ) : null}
                       </li>
                     ))}
                   </ul>
@@ -208,57 +229,65 @@ export function WatchlistsView() {
       </SectionShell>
 
       <SectionShell title="Alert rules" glyph="attestation" id="fs-alert-rules">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="w-44">
-            <label htmlFor="alert-venture" className="fs-sr-only">
-              Alert venture
-            </label>
-            <Select
-              id="alert-venture"
-              size="sm"
-              value={alertVenture}
-              onValueChange={setAlertVenture}
-              options={ventureOptions}
-              placeholder="Venture…"
-            />
-          </div>
-           <div className="w-52">
-            <label htmlFor="alert-kind" className="fs-sr-only">
-              Alert kind
-            </label>
-            <Select id="alert-kind" size="sm" value={alertKind} onValueChange={setAlertKind} options={ALERT_KIND_OPTIONS} />
-          </div>
-          {alertKind === "MARKET_MOVE" && (
-            <div className="w-32">
-              <label htmlFor="alert-threshold" className="fs-sr-only">
-                24h move threshold percent
+        {canEdit ? (
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="w-44">
+              <label htmlFor="alert-venture" className="fs-sr-only">
+                Alert venture
               </label>
-              <Input
-                id="alert-threshold"
+              <Select
+                id="alert-venture"
                 size="sm"
-                type="number"
-                min={0.1}
-                max={10000}
-                step={0.1}
-                value={marketThreshold}
-                onChange={(e) => setMarketThreshold(e.target.value)}
-                placeholder="% threshold"
-                aria-label="24h move threshold percent"
+                value={alertVenture}
+                onValueChange={setAlertVenture}
+                options={ventureOptions}
+                placeholder="Venture…"
               />
             </div>
-          )}
-          <Button
-            size="sm"
-            onClick={() => createAlert.mutate()}
-            disabled={!alertVenture || createAlert.isPending}
-            loading={createAlert.isPending}
-            loadingLabel="Creating alert"
-            disabledReason={!alertVenture ? "Select a venture first" : undefined}
-          >
-            <Icon name="bell" size={13} />
-            Create alert
-          </Button>
-        </div>
+             <div className="w-52">
+              <label htmlFor="alert-kind" className="fs-sr-only">
+                Alert kind
+              </label>
+              <Select id="alert-kind" size="sm" value={alertKind} onValueChange={setAlertKind} options={ALERT_KIND_OPTIONS} />
+            </div>
+            {alertKind === "MARKET_MOVE" && (
+              <div className="w-32">
+                <label htmlFor="alert-threshold" className="fs-sr-only">
+                  24h move threshold percent
+                </label>
+                <Input
+                  id="alert-threshold"
+                  size="sm"
+                  type="number"
+                  min={0.1}
+                  max={10000}
+                  step={0.1}
+                  value={marketThreshold}
+                  onChange={(e) => setMarketThreshold(e.target.value)}
+                  placeholder="% threshold"
+                  aria-label="24h move threshold percent"
+                />
+              </div>
+            )}
+            <Button
+              size="sm"
+              onClick={() => createAlert.mutate()}
+              disabled={!alertVenture || !thresholdValid || createAlert.isPending}
+              loading={createAlert.isPending}
+              loadingLabel="Creating alert"
+              disabledReason={
+                !alertVenture
+                  ? "Select a venture first"
+                  : !thresholdValid
+                    ? "Threshold must be between 0.1 and 10000"
+                    : undefined
+              }
+            >
+              <Icon name="bell" size={13} />
+              Create alert
+            </Button>
+          </div>
+        ) : null}
 
         {alerts.isLoading && <LoadingState rows={2} label="Alert rules loading" />}
         {alerts.isError && (
@@ -290,26 +319,44 @@ export function WatchlistsView() {
                   last evaluated {a.lastEvaluatedAt ? new Date(a.lastEvaluatedAt).toLocaleString() : "never"} · {a.events.length} event(s)
                 </div>
               </div>
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${a.active ? "Pause" : "Resume"} alert rule for ${a.venture.name}`}
-                  onClick={() => toggleAlert.mutate({ id: a.id, active: !a.active })}
-                >
-                  <Icon name="bell" size={12} />
-                  {a.active ? "Pause" : "Resume"}
-                </Button>
-                <Button variant="ghost" size="icon-sm" aria-label={`Delete alert rule for ${a.venture.name}`} onClick={() => deleteAlert.mutate(a.id)}>
-                  <Icon name="trash" size={13} />
-                </Button>
-              </div>
+              {canEdit ? (
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${a.active ? "Pause" : "Resume"} alert rule for ${a.venture.name}`}
+                    onClick={() => toggleAlert.mutate({ id: a.id, active: !a.active })}
+                  >
+                    <Icon name="bell" size={12} />
+                    {a.active ? "Pause" : "Resume"}
+                  </Button>
+                  <Button variant="ghost" size="icon-sm" aria-label={`Delete alert rule for ${a.venture.name}`} onClick={() => deleteAlert.mutate(a.id)}>
+                    <Icon name="trash" size={13} />
+                  </Button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
       </SectionShell>
 
-      <SectionShell title="Alert events" id="fs-alert-events">
+      <SectionShell
+        title="Alert events"
+        id="fs-alert-events"
+        aside={
+          canEdit ? (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={markAllRead.isPending}
+              disabled={markAllRead.isPending || !(events.data ?? []).some((e) => !e.read)}
+              onClick={() => markAllRead.mutate()}
+            >
+              Mark all read
+            </Button>
+          ) : undefined
+        }
+      >
         {events.isLoading && <LoadingState rows={2} label="Alert events loading" />}
         {events.isError && (
           <ErrorState title="Alert events unavailable" message={(events.error as Error).message} onRetry={() => events.refetch()} />

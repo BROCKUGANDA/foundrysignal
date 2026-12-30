@@ -2,6 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { db } from "@/lib/db";
+import { safeJsonParse } from "@/lib/contracts/guards";
 import { diffReports, type ReportSnapshot } from "@/lib/domain/research/report-diff";
 
 function toSnapshot(report: {
@@ -12,8 +13,8 @@ function toSnapshot(report: {
   sectionsJson: string;
   citationsJson: string;
 }): ReportSnapshot {
-  const sections = JSON.parse(report.sectionsJson) as Array<{ id: string; heading: string; body: string }>;
-  const citations = JSON.parse(report.citationsJson) as Record<string, unknown>;
+  const sections = safeJsonParse<Array<{ id: string; heading: string; body: string }>>(report.sectionsJson, []);
+  const citations = safeJsonParse<Record<string, unknown>>(report.citationsJson, {});
   return {
     id: report.id,
     createdAt: report.createdAt.toISOString(),

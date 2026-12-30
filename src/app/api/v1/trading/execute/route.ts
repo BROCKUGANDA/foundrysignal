@@ -5,9 +5,8 @@ import { getTradingReadiness, REVIEW_GATE_KEYS } from "@/lib/domain/trading/gate
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { SolanaAdapter, isValidSolanaAddress } from "@/lib/providers/solana";
-import { ProviderError } from "@/lib/providers/framework";
 import { decodeWireTransaction } from "@/lib/solana/wire";
-import { verifySwapBalances } from "@/lib/domain/trading/binding";
+import { classifyExecuteError, resolveSwapOutcome } from "@/lib/domain/trading/outcome";
 import { z } from "zod";
 
 const bodySchema = z.object({
@@ -95,88 +94,27 @@ export const POST = handler(async ({ req, requestId }) => {
   try {
     execution = await jup.executeSwapOrder({ signedTransactionBase64: signedTransaction, requestId: intent.quoteId });
   } catch (err) {
-    if (err instanceof ProviderError) {
-      // A timeout or network error after the request left the process is
-      // ambiguous: the swap may have landed. Record UNCERTAIN (with the
-      // provider requestId for reconciliation), never FAILED.
-      const ambiguous = err.kind === "TIMEOUT" || err.kind === "NETWORK";
-      await db.transactionRecord.update({
-        where: { id: intent.id },
-        data: {
-          status: ambiguous ? "UNCERTAIN" : "FAILED",
-          failureReason: `Provider execution ${ambiguous ? "outcome unknown" : "failed"} (${err.kind}): ${err.message}`,
-        },
-      });
-      throw new ApiHttpError("PROVIDER_UNAVAILABLE", `Execution provider unavailable (${err.kind}). ${ambiguous ? "The outcome is unknown; reconcile by requestId before retrying." : "No funds moved by this call."}`, err.retryable);
-    }
-    // Unknown failure: release the claim to FAILED so the intent is auditable.
+    const classified = classifyExecuteError(err);
     await db.transactionRecord.update({
       where: { id: intent.id },
-      data: { status: "FAILED", failureReason: `Execution aborted before submission: ${String(err)}` },
+      data: { status: classified.status, failureReason: classified.failureReason },
     }).catch(() => undefined);
-    throw err;
+    throw new ApiHttpError("PROVIDER_UNAVAILABLE", classified.failureReason, classified.retryable);
   }
 
-  // Resolve onchain status immediately; anything unconfirmed stays UNCERTAIN.
-  let status: string = "UNCERTAIN";
-  let confirmationError: string | null = null;
-  if (execution.signature && execution.status === "Success") {
-    try {
-      const solana = new SolanaAdapter();
-      const confirm = await solana.getSignatureStatus(execution.signature);
-      status = confirm.err ? "FAILED" : confirm.confirmed ? "CONFIRMED" : "UNCERTAIN";
-      confirmationError = confirm.err ? JSON.stringify(confirm.err) : null;
-
-      // A landed swap is only CONFIRMED (and only charged) when its token
-      // balance deltas match the intent: no more input spent than quoted and
-      // at least the slippage-adjusted output received.
-      if (status === "CONFIRMED") {
-        const balances = await solana.getTransactionTokenBalances(execution.signature).catch(() => null);
-        if (!balances) {
-          status = "UNCERTAIN";
-          confirmationError = "The swap landed but its balances are not indexed yet; not charged.";
-        } else if (balances.err) {
-          status = "FAILED";
-          confirmationError = JSON.stringify(balances.err);
-        } else {
-          const binding = verifySwapBalances({
-            intent,
-            wallet: walletAddress,
-            pre: balances.pre,
-            post: balances.post,
-          });
-          if (!binding.ok) {
-            status = "FAILED";
-            confirmationError = `Intent mismatch: ${binding.reason}`;
-          }
-        }
-      }
-    } catch {
-      status = "UNCERTAIN"; // confirmation probe failed — record stays UNCERTAIN, never fabricated
-    }
-  } else if (execution.signature) {
-    // The provider returned a signature but not a clean Success: the chain,
-    // not the provider string, decides the outcome.
-    try {
-      const solana = new SolanaAdapter();
-      const confirm = await solana.getSignatureStatus(execution.signature);
-      status = confirm.err ? "FAILED" : confirm.confirmed ? "CONFIRMED" : "UNCERTAIN";
-      confirmationError = confirm.err ? JSON.stringify(confirm.err) : `Provider status ${execution.status}`;
-    } catch {
-      status = "UNCERTAIN";
-      confirmationError = `Provider status ${execution.status}; onchain probe failed`;
-    }
-  } else {
-    status = "FAILED";
-    confirmationError = `Provider status ${execution.status}${execution.code !== null ? ` (code ${execution.code})` : ""} with no signature`;
-  }
-
+  const solana = new SolanaAdapter();
+  const outcome = await resolveSwapOutcome({
+    execution: { signature: execution.signature ?? null, status: execution.status, code: execution.code ?? null },
+    intent,
+    wallet: walletAddress,
+    solana,
+  });
   const record = await db.transactionRecord.update({
     where: { id: intent.id },
     data: {
-      status,
-      signature: execution.signature,
-      failureReason: status === "FAILED" ? `Execution ${execution.status}${confirmationError ? `: ${confirmationError}` : ""}` : null,
+      status: outcome.status,
+      signature: execution.signature ?? null,
+      failureReason: outcome.failureReason,
     },
   });
 

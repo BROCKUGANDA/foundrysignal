@@ -256,7 +256,8 @@ export const RadioGroup = React.forwardRef<HTMLInputElement, RadioGroupProps>(fu
   ref,
 ) {
   const autoId = React.useId();
-  const groupName = name ?? id ?? autoId;
+  const groupId = id ?? autoId;
+  const groupName = name ?? groupId;
 
   return (
     <fieldset className={cn("min-w-0", className)}>
@@ -267,11 +268,14 @@ export const RadioGroup = React.forwardRef<HTMLInputElement, RadioGroupProps>(fu
           orientation === "vertical" ? "flex-col" : "flex-row flex-wrap",
         )}
       >
-        {options.map((o, i) => (
+        {options.map((o, i) => {
+          const optionId = `${groupId}-${o.value}`;
+          return (
           <div key={o.value} className="flex items-start gap-2">
             <span className="relative mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
               <input
                 ref={i === 0 ? ref : undefined}
+                id={optionId}
                 type="radio"
                 name={groupName}
                 value={o.value}
@@ -293,7 +297,7 @@ export const RadioGroup = React.forwardRef<HTMLInputElement, RadioGroupProps>(fu
               />
             </span>
             <div className="min-w-0">
-              <label className={cn("block cursor-pointer text-sm leading-snug", o.disabled ? "text-ink-faint" : "text-ink")}>
+              <label htmlFor={optionId} className={cn("block cursor-pointer text-sm leading-snug", o.disabled ? "text-ink-faint" : "text-ink")}>
                 {o.label}
               </label>
               {o.description ? (
@@ -301,7 +305,8 @@ export const RadioGroup = React.forwardRef<HTMLInputElement, RadioGroupProps>(fu
               ) : null}
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </fieldset>
   );

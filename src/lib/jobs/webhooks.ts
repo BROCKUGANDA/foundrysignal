@@ -7,20 +7,24 @@ import { processDueWebhookDeliveries } from "@/lib/domain/webhooks/service";
 const WEBHOOK_INTERVAL_MS = 30_000;
 
 async function scheduleNextWebhookPass(): Promise<void> {
-  const bucket = Math.floor(Date.now() / WEBHOOK_INTERVAL_MS);
+  const nextBucket = Math.floor((Date.now() + WEBHOOK_INTERVAL_MS) / WEBHOOK_INTERVAL_MS);
+  const runAt = nextBucket * WEBHOOK_INTERVAL_MS;
   await enqueue({
     kind: "webhook_deliver",
-    idempotencyKey: `webhook-deliver-${bucket}`,
-    payload: { scheduledFor: new Date(Date.now() + WEBHOOK_INTERVAL_MS).toISOString() },
-    delayMs: WEBHOOK_INTERVAL_MS,
+    idempotencyKey: `webhook-deliver-${nextBucket}`,
+    payload: { scheduledFor: new Date(runAt).toISOString() },
+    delayMs: Math.max(0, runAt - Date.now()),
     maxAttempts: 3,
+    timeoutMs: 300_000,
   });
 }
 
 registerJob("webhook_deliver", async (ctx) => {
+  // Schedule the next bucket before doing work so a throw/timeout cannot stop
+  // the delivery chain permanently.
+  await scheduleNextWebhookPass();
   const counts = await processDueWebhookDeliveries();
   ctx.log("webhook delivery pass", counts);
-  await scheduleNextWebhookPass();
 });
 
 /** Boot-time kick-off (idempotent per bucket). */

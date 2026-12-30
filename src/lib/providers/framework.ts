@@ -108,7 +108,38 @@ export function breakerSnapshot(name: string): BreakerState {
 export interface BaseProviderConfig {
   name: string;
   timeoutMs?: number;
+  maxBytes?: number;
   parseRateLimit?: (headers: Headers) => RateLimitState | undefined;
+}
+
+async function readResponseTextCapped(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new ProviderError("PERMANENT", "Provider response exceeded size limit", false);
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ProviderError("PERMANENT", "Provider response exceeded size limit", false);
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return new TextDecoder().decode(merged);
 }
 
 export function createBaseProvider(config: BaseProviderConfig): DataProvider {
@@ -120,7 +151,13 @@ export function createBaseProvider(config: BaseProviderConfig): DataProvider {
     async getHealth(): Promise<ProviderHealthState> {
       const b = breakerSnapshot(config.name);
       if (b.state === "OPEN") return "DEGRADED";
-      if (lastRateLimit.state.remaining !== null && lastRateLimit.state.remaining === 0) return "RATE_LIMITED";
+      if (lastRateLimit.state.remaining !== null && lastRateLimit.state.remaining === 0) {
+        if (lastRateLimit.state.resetAt && lastRateLimit.state.resetAt.getTime() <= Date.now()) {
+          lastRateLimit.state = { ...lastRateLimit.state, remaining: null, resetAt: null };
+          return "HEALTHY";
+        }
+        return "RATE_LIMITED";
+      }
       return "HEALTHY";
     },
     async getRateLimitState(): Promise<RateLimitState> {
@@ -131,6 +168,7 @@ export function createBaseProvider(config: BaseProviderConfig): DataProvider {
         throw new ProviderError("NETWORK", `Circuit breaker open for ${config.name}`, true);
       }
       const timeoutMs = request.timeoutMs ?? config.timeoutMs ?? 15_000;
+      const maxBytes = config.maxBytes ?? 1_000_000;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -152,7 +190,7 @@ export function createBaseProvider(config: BaseProviderConfig): DataProvider {
           const retryable = res.status >= 500;
           throw new ProviderError(retryable ? "NETWORK" : "PERMANENT", `${config.name}: HTTP ${res.status}`, retryable);
         }
-        const text = await res.text();
+        const text = await readResponseTextCapped(res, maxBytes);
         let raw: unknown;
         try {
           raw = JSON.parse(text);
@@ -317,7 +355,7 @@ export type GuardedTransport = (
   url: URL,
   pinned: PinnedAddress,
   lookup: ConnectLookup,
-  init: { timeoutMs: number; maxBytes: number; headers: Record<string, string>; method?: string; body?: string }
+  init: { timeoutMs: number; maxBytes: number; headers: Record<string, string>; method?: string; body?: string; discardBody?: boolean }
 ) => Promise<TransportResponse>;
 
 export interface GuardedFetchDeps {
@@ -348,6 +386,27 @@ function firstHeader(
   const v = headers[name.toLowerCase()];
   if (Array.isArray(v)) return v[0];
   return typeof v === "string" ? v : undefined;
+}
+
+/**
+ * Validates a user-supplied URL for registration: http(s) only, no embedded
+ * credentials, and the host must resolve only to public addresses.
+ */
+export async function assertPublicHttpUrl(rawUrl: string, lookup: LookupAll = defaultLookup): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new ProviderError("PERMANENT", "Malformed URL", false);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ProviderError("PERMANENT", "Only http/https URLs are allowed", false);
+  }
+  if (url.username || url.password) {
+    throw new ProviderError("PERMANENT", "URL credentials are not allowed", false);
+  }
+  await validateHop(url, lookup);
+  return url;
 }
 
 /**
@@ -419,6 +478,11 @@ const requestPinned: GuardedTransport = (url, _pinned, lookup, init) => {
           resolve({ status, headers, body: "" });
           return;
         }
+        if (init.discardBody) {
+          res.resume();
+          resolve({ status, headers, body: "" });
+          return;
+        }
         const chunks: Buffer[] = [];
         let received = 0;
         let settled = false;
@@ -484,7 +548,15 @@ const MAX_REDIRECTS = 3;
  */
 export async function guardedFetch(
   inputUrl: string,
-  opts?: { timeoutMs?: number; maxBytes?: number; method?: string; body?: string; headers?: Record<string, string> },
+  opts?: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    method?: string;
+    body?: string;
+    headers?: Record<string, string>;
+    requireTextContentType?: boolean;
+    discardBody?: boolean;
+  },
   deps?: GuardedFetchDeps
 ): Promise<GuardedFetchResult> {
   let current: URL;
@@ -514,6 +586,7 @@ export async function guardedFetch(
         maxBytes,
         method: opts?.method,
         body: opts?.body,
+        discardBody: opts?.discardBody,
         headers: {
           "User-Agent": "FoundrySignal-Collector/1.0 (+https://foundrysignal.aiazimara.com/bot)",
           Accept: "text/html,application/xhtml+xml",
@@ -552,7 +625,7 @@ export async function guardedFetch(
     }
 
     const contentType = firstHeader(res.headers, "content-type") ?? "";
-    if (!contentType.startsWith("text/")) {
+    if (opts?.requireTextContentType !== false && !contentType.startsWith("text/")) {
       throw new ProviderError("PERMANENT", `Unsupported content type: ${contentType}`, false);
     }
     const bodyByteLength = Buffer.byteLength(res.body, "utf-8");

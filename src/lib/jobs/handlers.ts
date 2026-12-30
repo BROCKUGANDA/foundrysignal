@@ -3,6 +3,7 @@ import { executeResearchRun } from "@/lib/domain/research/engine";
 import { collectChainAsset } from "@/lib/domain/chain-assets/collector";
 import { db } from "@/lib/db";
 import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 // Research generation worker — user-triggered, bounded retries (2), long timeout.
 registerJob("research_run", async (ctx) => {
@@ -32,77 +33,82 @@ registerJob("evaluate_alerts", async (ctx) => {
   const since = new Date(Date.now() - 24 * 3600 * 1000);
   const entitlementCache = new Map<string, boolean>();
   for (const alert of alerts) {
-    if (!entitlementCache.has(alert.workspaceId)) {
-      const entitlements = await getEntitlements(alert.workspaceId);
-      entitlementCache.set(alert.workspaceId, isEntitled(entitlements, "alerts"));
-    }
-    if (!entitlementCache.get(alert.workspaceId)) continue;
-    let summary: string | null = null;
-    if (alert.kind === "RELEASE_PUBLISHED") {
-      const release = await db.releaseObservation.findFirst({
-        where: { repository: { ventureId }, publishedAt: { gte: since } },
-        orderBy: { publishedAt: "desc" },
-      });
-      if (release) summary = `New release ${release.tagName} published`;
-    } else if (alert.kind === "EVIDENCE_CONTRADICTED") {
-      const contradicted = await db.claim.findFirst({
-        where: { ventureId, status: "CONTRADICTED", updatedAt: { gte: since } },
-      });
-      if (contradicted) summary = `Claim contradicted: ${contradicted.statement.slice(0, 120)}`;
-    } else if (alert.kind === "REPO_ACTIVITY") {
-      const repo = await db.repositoryObservation.findFirst({
-        where: { repository: { ventureId }, pushedAt: { gte: since } },
-        orderBy: { pushedAt: "desc" },
-      });
-      if (repo?.pushedAt) summary = `Repository activity detected (last push ${repo.pushedAt.toISOString().slice(0, 10)})`;
-    } else if (alert.kind === "MARKET_MOVE") {
-      const snap = await db.marketSnapshot.findFirst({
-        where: { ventureId, asOf: { gte: since }, priceChange24h: { not: null } },
-        orderBy: { asOf: "desc" },
-      });
-      const threshold = alert.thresholdJson ? (JSON.parse(alert.thresholdJson).priceChangePct ?? 20) : 20;
-      if (snap?.priceChange24h && Math.abs(snap.priceChange24h) >= threshold) {
-        summary = `24h price change ${snap.priceChange24h.toFixed(1)}% exceeds ${threshold}% threshold`;
+    try {
+      if (!entitlementCache.has(alert.workspaceId)) {
+        const entitlements = await getEntitlements(alert.workspaceId);
+        entitlementCache.set(alert.workspaceId, isEntitled(entitlements, "alerts"));
       }
-    } else if (alert.kind === "AUTHORITY_CHANGED") {
-      const obs = await db.onchainObservation.findFirst({
-        where: { ventureId, kind: "MINT_METADATA", observationTime: { gte: since } },
-        orderBy: { observationTime: "desc" },
-      });
-      if (obs) {
-        const prev = await db.onchainObservation.findFirst({
-          where: { ventureId, kind: "MINT_METADATA", observationTime: { lt: obs.observationTime } },
+      if (!entitlementCache.get(alert.workspaceId)) continue;
+      let summary: string | null = null;
+      if (alert.kind === "RELEASE_PUBLISHED") {
+        const release = await db.releaseObservation.findFirst({
+          where: { repository: { ventureId }, publishedAt: { gte: since } },
+          orderBy: { publishedAt: "desc" },
+        });
+        if (release) summary = `New release ${release.tagName} published`;
+      } else if (alert.kind === "EVIDENCE_CONTRADICTED") {
+        const contradicted = await db.claim.findFirst({
+          where: { ventureId, status: "CONTRADICTED", updatedAt: { gte: since } },
+        });
+        if (contradicted) summary = `Claim contradicted: ${contradicted.statement.slice(0, 120)}`;
+      } else if (alert.kind === "REPO_ACTIVITY") {
+        const repo = await db.repositoryObservation.findFirst({
+          where: { repository: { ventureId }, pushedAt: { gte: since } },
+          orderBy: { pushedAt: "desc" },
+        });
+        if (repo?.pushedAt) summary = `Repository activity detected (last push ${repo.pushedAt.toISOString().slice(0, 10)})`;
+      } else if (alert.kind === "MARKET_MOVE") {
+        const snap = await db.marketSnapshot.findFirst({
+          where: { ventureId, asOf: { gte: since }, priceChange24h: { not: null } },
+          orderBy: { asOf: "desc" },
+        });
+        const thresholdObj = safeJsonParse<Record<string, unknown>>(alert.thresholdJson, {});
+        const rawThreshold = thresholdObj.priceChangePct;
+        const threshold =
+          typeof rawThreshold === "number" && Number.isFinite(rawThreshold) && rawThreshold > 0 && rawThreshold <= 1000
+            ? rawThreshold
+            : 20;
+        if (snap && snap.priceChange24h !== null && Math.abs(snap.priceChange24h) >= threshold) {
+          summary = `24h price change ${snap.priceChange24h.toFixed(1)}% exceeds ${threshold}% threshold`;
+        }
+      } else if (alert.kind === "AUTHORITY_CHANGED") {
+        const obs = await db.onchainObservation.findFirst({
+          where: { ventureId, kind: "MINT_METADATA", observationTime: { gte: since } },
           orderBy: { observationTime: "desc" },
         });
-        if (prev) {
-          const a = JSON.parse(String(obs.payload));
-          const b = JSON.parse(String(prev.payload));
-          if (a.mintAuthority !== b.mintAuthority || a.freezeAuthority !== b.freezeAuthority) {
-            summary = "Token authority change detected between observations";
+        if (obs) {
+          const prev = await db.onchainObservation.findFirst({
+            where: { ventureId, kind: "MINT_METADATA", observationTime: { lt: obs.observationTime } },
+            orderBy: { observationTime: "desc" },
+          });
+          if (prev) {
+            const a = safeJsonParse<Record<string, unknown> | null>(String(obs.payload), null);
+            const b = safeJsonParse<Record<string, unknown> | null>(String(prev.payload), null);
+            if (a && b && (a.mintAuthority !== b.mintAuthority || a.freezeAuthority !== b.freezeAuthority)) {
+              summary = "Token authority change detected between observations";
+            }
           }
         }
       }
-    }
-    if (summary) {
-      await db.alertEvent.create({
-        data: { alertId: alert.id, summary, payloadJson: null },
+      if (summary) {
+        const dedupeSince = alert.lastEvaluatedAt ?? since;
+        const duplicate = await db.alertEvent.findFirst({
+          where: { alertId: alert.id, summary, createdAt: { gte: dedupeSince } },
+          select: { id: true },
+        });
+        if (!duplicate) {
+          await db.alertEvent.create({
+            data: { alertId: alert.id, summary, payloadJson: null },
+          });
+        }
+      }
+      await db.alert.update({ where: { id: alert.id }, data: { lastEvaluatedAt: new Date() } });
+    } catch (err) {
+      ctx.log("alert evaluation failed", {
+        alertId: alert.id,
+        message: err instanceof Error ? err.message : String(err),
       });
     }
-    await db.alert.update({ where: { id: alert.id }, data: { lastEvaluatedAt: new Date() } });
   }
 });
 
-// Data cleanup worker — scheduled; expires old completed jobs.
-registerJob("cleanup_jobs", async (ctx) => {
-  ctx.log("cleaning expired jobs");
-  const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000);
-  const res = await db.jobRecord.deleteMany({
-    where: { status: "COMPLETED", finishedAt: { lt: cutoff } },
-  });
-  // Short-lived auth state must not accumulate. Consumed rows are removed too;
-  // used/expired tokens carry no value once the flow has completed.
-  const now = new Date();
-  const tokens = await db.verificationToken.deleteMany({ where: { OR: [{ expires: { lt: now } }, { usedAt: { lt: cutoff } }] } });
-  const oauthStates = await db.oAuthState.deleteMany({ where: { OR: [{ expires: { lt: now } }, { usedAt: { lt: cutoff } }] } });
-  ctx.log("cleaned jobs", { count: res.count, verificationTokens: tokens.count, oauthStates: oauthStates.count });
-});

@@ -60,7 +60,8 @@ function savedFlag(value: string | boolean | undefined): boolean {
 
 export function DiscoverView({ account }: { account: AccountState }) {
   const navigate = useApp((s) => s.navigate);
-  const routeQ = useApp((s) => s.params.q ?? "");
+  const routeParams = useApp((s) => s.params);
+  const routeQ = routeParams.q ?? "";
   const [q, setQ] = React.useState(routeQ);
   const [category, setCategory] = React.useState<string>("ALL");
   const [sort, setSort] = React.useState("RECENT");
@@ -74,6 +75,7 @@ export function DiscoverView({ account }: { account: AccountState }) {
   }, [routeQ]);
 
   const canRegister = account.workspaceRole !== "VIEWER";
+  const canEdit = canRegister;
 
   const ventures = useQuery({
     queryKey: ["ventures", { q, category, sort, hasRepo, hasToken }],
@@ -98,7 +100,7 @@ export function DiscoverView({ account }: { account: AccountState }) {
   const saveSearch = useMutation({
     mutationFn: () =>
       api.post<{ id: string }>("/api/v1/saved-searches", {
-        name: q || `${category} · ${sort}`.trim(),
+        name: (q || `${category} · ${sort}`).trim().slice(0, 80),
         query: { q, category, sort, hasRepo: hasRepo ? "true" : "false", hasToken: hasToken ? "true" : "false" },
       }),
     onSuccess: () => {
@@ -115,11 +117,13 @@ export function DiscoverView({ account }: { account: AccountState }) {
   });
 
   const applySaved = (s: SavedSearch) => {
-    setQ(typeof s.query.q === "string" ? s.query.q : "");
+    const nextQ = typeof s.query.q === "string" ? s.query.q : "";
+    setQ(nextQ);
     setCategory(typeof s.query.category === "string" ? s.query.category : "ALL");
     setSort(typeof s.query.sort === "string" ? s.query.sort : "RECENT");
     setHasRepo(savedFlag(s.query.hasRepo));
     setHasToken(savedFlag(s.query.hasToken));
+    navigate("discover", { ...routeParams, q: nextQ });
   };
 
   const items = ventures.data?.items ?? [];
@@ -172,6 +176,7 @@ export function DiscoverView({ account }: { account: AccountState }) {
                   placeholder="Name, tagline, description…"
                   insetStart={30}
                   type="search"
+                  maxLength={200}
                 />
               </div>
             )}
@@ -207,18 +212,20 @@ export function DiscoverView({ account }: { account: AccountState }) {
           </div>
         </div>
 
-        <div className="flex gap-2 pb-0.5">
-          <Button
-            variant="outline"
-            size="md"
-            onClick={() => saveSearch.mutate()}
-            loading={saveSearch.isPending}
-            loadingLabel="Saving"
-          >
-            <Icon name="plus" size={13} />
-            Save search
-          </Button>
-        </div>
+        {canEdit ? (
+          <div className="flex gap-2 pb-0.5">
+            <Button
+              variant="outline"
+              size="md"
+              onClick={() => saveSearch.mutate()}
+              loading={saveSearch.isPending}
+              loadingLabel="Saving"
+            >
+              <Icon name="plus" size={13} />
+              Save search
+            </Button>
+          </div>
+        ) : null}
       </form>
 
       {/* Saved searches */}
@@ -242,14 +249,16 @@ export function DiscoverView({ account }: { account: AccountState }) {
               >
                 {s.name}
               </button>
-              <button
-                type="button"
-                onClick={() => deleteSaved.mutate(s.id)}
-                aria-label={`Delete saved search ${s.name}`}
-                className="fs-press rounded-full p-0.5 text-ink-faint hover:text-[var(--fs-danger-fg)]"
-              >
-                <Icon name="trash" size={10} />
-              </button>
+              {canEdit ? (
+                <button
+                  type="button"
+                  onClick={() => deleteSaved.mutate(s.id)}
+                  aria-label={`Delete saved search ${s.name}`}
+                  className="fs-press rounded-full p-0.5 text-ink-faint hover:text-[var(--fs-danger-fg)]"
+                >
+                  <Icon name="trash" size={10} />
+                </button>
+              ) : null}
             </span>
           ))}
         </div>

@@ -68,6 +68,7 @@ export const POST = handler(async ({ req, requestId }) => {
   });
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "ROOM_CREATED",
     targetType: "ResearchRoom",
     targetId: room.id,

@@ -16,6 +16,7 @@ export const DELETE = handler(async ({ req, requestId }) => {
     await db.apiKey.update({ where: { id: key.id }, data: { revokedAt: new Date() } });
     await recordAudit({
       actorId: ctx.userId,
+      workspaceId: ctx.workspaceId,
       action: "API_KEY_REVOKED",
       targetType: "ApiKey",
       targetId: key.id,

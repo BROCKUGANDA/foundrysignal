@@ -32,7 +32,7 @@ import {
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { isValidSolanaAddress } from "@/lib/providers/solana";
-import { confirmSignature } from "./confirm";
+import { confirmSignature, isAmbiguousSolanaSendError, sendRawSolanaTransaction, type ConfirmationOutcome } from "./confirm";
 import {
   SOLANA_NETWORKS,
   explorerTxUrl,
@@ -457,11 +457,19 @@ export interface AttestationResult {
   error: string | null;
 }
 
-export async function submitAttestation(input: {
-  userId: string;
-  id: string;
-  signedTransaction: string;
-}): Promise<AttestationResult> {
+export interface AttestationSubmitDeps {
+  sendTransaction?: (rpcUrl: string, signedTransaction: string) => Promise<string>;
+  confirm?: (rpcUrl: string, signature: string, lastValidBlockHeight?: bigint) => Promise<ConfirmationOutcome>;
+}
+
+export async function submitAttestation(
+  input: {
+    userId: string;
+    id: string;
+    signedTransaction: string;
+  },
+  deps?: AttestationSubmitDeps,
+): Promise<AttestationResult> {
   const record = await db.onchainAttestation.findFirst({
     where: { id: input.id, userId: input.userId, chain: "SOLANA" },
   });
@@ -480,66 +488,85 @@ export async function submitAttestation(input: {
   if (!record.nonce || !record.expiry) {
     throw new ApiHttpError("CONFIGURATION_REQUIRED", "This attestation predates SAS binding; prepare a new one.", false);
   }
+  const decoded = decodeWireTransaction(input.signedTransaction);
+  if (!decoded.signature) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed transaction is missing a signature.", false);
+  }
   assertAttestationMatches(input.signedTransaction, { ...record, nonce: record.nonce });
   const profile = networkProfile(record.network as SolanaNetwork);
-  const rpc = createSolanaRpc(profile.rpcUrl);
+  const confirm = deps?.confirm ?? ((url: string, sig: string, height?: bigint) => confirmSignature(url, sig, height));
+  const send = deps?.sendTransaction ?? sendRawSolanaTransaction;
+  const resultFor = (status: string, signature: string | null, error: string | null): AttestationResult => ({
+    id: record.id,
+    status,
+    signature,
+    explorerUrl: signature ? explorerTxUrl(profile.network, signature) : null,
+    error,
+  });
 
-  // Already broadcast once: re-confirm instead of re-sending the same bytes,
-  // which the RPC would reject as a duplicate signature.
+  // Already broadcast once: re-confirm instead of re-sending the same bytes.
   if (record.signature) {
-    const outcome = await confirmSignature(
-      profile.rpcUrl,
-      record.signature,
-      record.lastValidBlockHeight ?? undefined
-    );
-    await db.onchainAttestation.update({
-      where: { id: record.id },
+    const outcome = await confirm(profile.rpcUrl, record.signature, record.lastValidBlockHeight ?? undefined);
+    await db.onchainAttestation.updateMany({
+      where: { id: record.id, signature: record.signature },
       data: { status: outcome.status, error: outcome.error },
     });
-    return {
-      id: record.id,
-      status: outcome.status,
-      signature: record.signature,
-      explorerUrl: explorerTxUrl(profile.network, record.signature),
-      error: outcome.error,
-    };
+    return resultFor(outcome.status, record.signature, outcome.error);
   }
 
-  let signature: string;
+  const signature = decoded.signature;
+  const claim = await db.onchainAttestation.updateMany({
+    where: {
+      id: record.id,
+      userId: input.userId,
+      chain: "SOLANA",
+      status: { notIn: ["CONFIRMED", "FAILED", "EXPIRED"] },
+      signature: null,
+    },
+    data: { status: "SUBMITTED", signature },
+  });
+  if (claim.count !== 1) {
+    const latest = await db.onchainAttestation.findUnique({ where: { id: record.id } });
+    if (!latest) throw new ApiHttpError("NOT_FOUND", "Attestation not found for this account.", false);
+    if (latest.signature) {
+      const outcome = await confirm(profile.rpcUrl, latest.signature, latest.lastValidBlockHeight ?? undefined);
+      await db.onchainAttestation.updateMany({
+        where: { id: latest.id, signature: latest.signature },
+        data: { status: outcome.status, error: outcome.error },
+      });
+      return resultFor(outcome.status, latest.signature, outcome.error);
+    }
+    return resultFor(latest.status, latest.signature, latest.error);
+  }
+
   try {
-    signature = await rpc
-      .sendTransaction(input.signedTransaction as Parameters<typeof rpc.sendTransaction>[0], {
-        encoding: "base64",
-        preflightCommitment: "confirmed",
-        maxRetries: 0n,
-      })
-      .send();
+    await send(profile.rpcUrl, input.signedTransaction);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await db.onchainAttestation.update({
-      where: { id: record.id },
+    if (isAmbiguousSolanaSendError(message)) {
+      await db.onchainAttestation.updateMany({
+        where: { id: record.id, signature, status: "SUBMITTED" },
+        data: { status: "SUBMITTED", error: message },
+      });
+      throw new ApiHttpError(
+        "PROVIDER_UNAVAILABLE",
+        `The ${profile.label} RPC outcome is uncertain: ${message}. Retry to check confirmation.`,
+        true,
+      );
+    }
+    await db.onchainAttestation.updateMany({
+      where: { id: record.id, signature },
       data: { status: "FAILED", error: message },
     });
     throw new ApiHttpError("PROVIDER_UNAVAILABLE", `The ${profile.label} RPC rejected the attestation: ${message}`, true);
   }
 
-  await db.onchainAttestation.update({
-    where: { id: record.id },
-    data: { status: "SUBMITTED", signature },
-  });
-  const outcome = await confirmSignature(profile.rpcUrl, signature, record.lastValidBlockHeight ?? undefined);
-  await db.onchainAttestation.update({
-    where: { id: record.id },
+  const outcome = await confirm(profile.rpcUrl, signature, record.lastValidBlockHeight ?? undefined);
+  await db.onchainAttestation.updateMany({
+    where: { id: record.id, signature },
     data: { status: outcome.status, error: outcome.error },
   });
-
-  return {
-    id: record.id,
-    status: outcome.status,
-    signature,
-    explorerUrl: explorerTxUrl(profile.network, signature),
-    error: outcome.error,
-  };
+  return resultFor(outcome.status, signature, outcome.error);
 }
 
 export interface AttestationRow {

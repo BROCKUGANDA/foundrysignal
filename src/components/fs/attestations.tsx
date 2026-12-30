@@ -13,6 +13,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ErrorState,
   Field,
   Input,
   Select,
@@ -235,6 +236,13 @@ export function AttestationsCard() {
         )}
 
         {list.isLoading && <p className="text-2xs text-ink-faint">Loading history…</p>}
+        {list.isError && (
+          <ErrorState
+            title="Attestation history unavailable"
+            message={list.error instanceof Error ? list.error.message : "Could not load attestation history or configuration."}
+            onRetry={() => list.refetch()}
+          />
+        )}
         {list.data && list.data.attestations.length > 0 && (
           <ul className="flex flex-col divide-y divide-[var(--fs-border)]">
             {list.data.attestations.slice(0, 5).map((row) => (

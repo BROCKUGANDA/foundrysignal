@@ -1,6 +1,7 @@
 import { handler, ok } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { getAccountState, requestAccountDeletion, updateAccount } from "@/lib/auth/service";
+import { destroyCurrentSession } from "@/lib/auth/session";
 import { ApiHttpError } from "@/lib/contracts/http";
 
 export const GET = handler(async ({ requestId }) => {
@@ -21,5 +22,6 @@ export const PATCH = handler(async ({ req, requestId }) => {
 export const DELETE = handler(async ({ requestId }) => {
   const ctx = await requireAuth();
   await requestAccountDeletion(ctx.userId);
+  await destroyCurrentSession();
   return { payload: ok({ deleted: true }, requestId) };
 });

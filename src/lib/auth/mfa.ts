@@ -188,6 +188,8 @@ export interface MfaVerificationResult {
   userId: string;
   workspaceId: string | null;
   method: "totp" | "recovery";
+  sessionId: string;
+  userEmailHash: string;
 }
 
 /** Exchanges a single-use challenge + second factor for a real session. */
@@ -196,6 +198,7 @@ export async function verifyMfaChallenge(input: {
   code?: string;
   recoveryCode?: string;
   ip: string;
+  workspaceId?: string;
   nowSeconds?: number;
 }): Promise<MfaVerificationResult> {
   const hasCode = typeof input.code === "string" && input.code.length > 0;
@@ -210,13 +213,26 @@ export async function verifyMfaChallenge(input: {
   if (!token || token.action !== CHALLENGE_ACTION) {
     throw new ApiHttpError("VALIDATION_FAILED", "That second-factor challenge is invalid.", false);
   }
-  const account = await db.user.findUnique({ where: { id: token.identifier }, select: { status: true } });
+  const account = await db.user.findUnique({ where: { id: token.identifier }, select: { status: true, emailHash: true } });
   if (!account || account.status !== "ACTIVE") {
     throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
   }
   if (token.usedAt || token.expires < new Date()) {
     throw new ApiHttpError("VALIDATION_FAILED", "That second-factor challenge has expired or was already used. Sign in again.", false);
   }
+  let requestedWorkspace: { workspaceId: string } | null = null;
+  if (input.workspaceId) {
+    requestedWorkspace = await db.membership.findUnique({
+      where: { workspaceId_userId: { workspaceId: input.workspaceId, userId: token.identifier } },
+      select: { workspaceId: true },
+    });
+    if (!requestedWorkspace) {
+      throw new ApiHttpError("FORBIDDEN", "You do not have access to that workspace.", false);
+    }
+  }
+  // Throttle per account, not only per single-use challenge: a fresh login
+  // challenge must not reset the brute-force budget.
+  await bumpCodeAttempt(`user:${token.identifier}`);
   // Consume before doing factor work: a challenge authenticates exactly one
   // attempt, so an online guesser cannot retry against the same token.
   const consumed = await db.verificationToken.updateMany({
@@ -249,7 +265,8 @@ export async function verifyMfaChallenge(input: {
     where: { userId: token.identifier },
     orderBy: { createdAt: "asc" },
   });
-  const session = await createSession(token.identifier, membership?.workspaceId);
+  const workspaceId = requestedWorkspace?.workspaceId ?? membership?.workspaceId ?? null;
+  const session = await createSession(token.identifier, workspaceId ?? undefined);
   await recordAudit({
     actorId: token.identifier,
     action: "AUTH_MFA_VERIFY",
@@ -259,7 +276,14 @@ export async function verifyMfaChallenge(input: {
     metadata: { ip: input.ip, method },
   });
   await clearCodeAttempts(`challenge:${tokenHash}`);
-  return { userId: token.identifier, workspaceId: membership?.workspaceId ?? null, method };
+  await clearCodeAttempts(`user:${token.identifier}`);
+  return {
+    userId: token.identifier,
+    workspaceId,
+    method,
+    sessionId: session.sessionId,
+    userEmailHash: account.emailHash,
+  };
 }
 
 type CredentialRow = {

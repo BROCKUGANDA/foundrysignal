@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { z } from "zod";
 import { assertVentureVisible } from "@/lib/domain/ventures/access";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 /**
  * Issuer portal (spec 5R): a founder applies to represent a venture.
@@ -53,7 +54,7 @@ export const GET = handler(async ({ requestId }) => {
         submissions: a.submissions.map((s) => ({
           id: s.id,
           kind: s.kind,
-          fields: JSON.parse(s.fieldsJson) as Record<string, unknown>,
+          fields: safeJsonParse<Record<string, unknown>>(s.fieldsJson, {}),
           message: s.message,
           disputeId: s.disputeId,
           status: s.status,
@@ -91,12 +92,21 @@ export const POST = handler(async ({ req, requestId }) => {
     reviewNote: null,
     reviewedAt: null,
   };
-  const application = existing
-    ? await db.issuerApplication.update({ where: { id: existing.id }, data })
-    : await db.issuerApplication.create({ data: { ventureId: venture.id, userId: ctx.userId, ...data } });
+  let application;
+  try {
+    application = existing
+      ? await db.issuerApplication.update({ where: { id: existing.id }, data })
+      : await db.issuerApplication.create({ data: { ventureId: venture.id, userId: ctx.userId, ...data } });
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") {
+      throw new ApiHttpError("CONFLICT", "An application for this venture is already being processed.", false);
+    }
+    throw err;
+  }
 
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "ISSUER_APPLICATION_SUBMITTED",
     targetType: "IssuerApplication",
     targetId: application.id,

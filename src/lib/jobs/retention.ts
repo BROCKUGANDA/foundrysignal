@@ -97,19 +97,26 @@ export async function runRetentionSweep(
   };
 }
 
-registerJob("retention_sweep", async (ctx) => {
-  const result = await runRetentionSweep();
-  ctx.log("retention sweep finished", { ...result });
-});
-
-/** Schedules one sweep per hour (bucketed idempotency key). */
-export async function ensureRetentionScheduled(): Promise<void> {
-  const bucket = new Date().toISOString().slice(0, 13);
+async function scheduleRetentionSweep(offsetHours = 0): Promise<void> {
+  const runAt = new Date(Date.now() + offsetHours * 60 * 60 * 1000);
+  const bucket = runAt.toISOString().slice(0, 13);
   await enqueue({
     kind: "retention_sweep",
     idempotencyKey: `retention_sweep:${bucket}`,
     payload: {},
+    delayMs: offsetHours > 0 ? Math.max(0, runAt.getTime() - Date.now()) : 0,
     timeoutMs: 5 * 60_000,
     maxAttempts: 2,
   });
+}
+
+registerJob("retention_sweep", async (ctx) => {
+  await scheduleRetentionSweep(1);
+  const result = await runRetentionSweep();
+  ctx.log("retention sweep finished", { ...result });
+});
+
+/** Schedules the current hourly sweep (idempotent per bucket). */
+export async function ensureRetentionScheduled(): Promise<void> {
+  await scheduleRetentionSweep(0);
 }

@@ -10,6 +10,7 @@
 import {
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
+  getSignatureFromTransaction,
   getTransactionDecoder,
 } from "@solana/kit";
 import { ApiHttpError } from "@/lib/contracts/http";
@@ -22,6 +23,7 @@ export interface DecodedInstruction {
 
 export interface DecodedWireTransaction {
   feePayer: string;
+  signature: string | null;
   instructions: DecodedInstruction[];
   /** Lookup-table accounts cannot be resolved server-side, so callers reject. */
   hasAddressLookups: boolean;
@@ -29,9 +31,15 @@ export interface DecodedWireTransaction {
 
 export function decodeWireTransaction(base64: string): DecodedWireTransaction {
   let message;
+  let signature: string | null = null;
   try {
     const bytes = getBase64Encoder().encode(base64);
     const transaction = getTransactionDecoder().decode(bytes);
+    try {
+      signature = getSignatureFromTransaction(transaction);
+    } catch {
+      signature = null;
+    }
     message = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
   } catch {
     throw new ApiHttpError("VALIDATION_FAILED", "signedTransaction is not a valid Solana wire transaction.", false);
@@ -49,7 +57,7 @@ export function decodeWireTransaction(base64: string): DecodedWireTransaction {
   const hasAddressLookups =
     "addressTableLookups" in message && (message.addressTableLookups?.length ?? 0) > 0;
 
-  return { feePayer: String(accounts[0]), instructions, hasAddressLookups };
+  return { feePayer: String(accounts[0]), signature, instructions, hasAddressLookups };
 }
 
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {

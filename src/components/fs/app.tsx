@@ -20,7 +20,7 @@ import { DiscoverView } from "@/components/fs/discover-view";
 import { EntitlementsView } from "@/components/fs/entitlements-view";
 import { RoleDashboard } from "@/components/fs/role-dashboard";
 import { NotFoundView } from "@/components/fs/not-found-view";
-import { BootSplash, LoadingState, OfflineState } from "@/components/fs";
+import { BootSplash, ErrorState, LoadingState, OfflineState } from "@/components/fs";
 import { useWalletAvailability } from "@/lib/client/wallet";
 
 // Heavy views load on demand — keeps the first bundle to the shell plus the
@@ -224,6 +224,15 @@ function FoundrySignalRouter() {
     else navigate("home");
   }, [qc, navigate]);
 
+  const onSwitchWorkspace = React.useCallback(
+    async (workspaceId: string) => {
+      await api.patch("/api/v1/account/workspace", { workspaceId });
+      qc.clear();
+      if (typeof window !== "undefined") window.location.reload();
+    },
+    [qc],
+  );
+
   const renderSection = (activeAccount: AccountState) => {
     if (!match) return null;
     return (
@@ -237,15 +246,16 @@ function FoundrySignalRouter() {
       ) : null}
       {match.section === "research" ? (
         <ResearchView
+          account={activeAccount}
           ventureId={match.params.venture ?? params.venture}
           runId={match.params.run ?? params.run}
         />
       ) : null}
-      {match.section === "watchlists" ? <WatchlistsView /> : null}
+      {match.section === "watchlists" ? <WatchlistsView account={activeAccount} /> : null}
       {match.section === "markets" ? <MarketsView /> : null}
       {match.section === "entitlements" ? <EntitlementsView /> : null}
       {match.section === "issuer" ? <IssuerPortalView /> : null}
-      {match.section === "rooms" ? <ResearchRoomsView /> : null}
+      {match.section === "rooms" ? <ResearchRoomsView account={activeAccount} /> : null}
       {match.section === "settings" ? (
         <SettingsView account={activeAccount} onAccountRefresh={setAccount} />
       ) : null}
@@ -289,6 +299,23 @@ function FoundrySignalRouter() {
     );
   }
 
+  if (authenticated && accountQuery.isError && !account) {
+    const err = accountQuery.error;
+    return (
+      <>
+        <OfflineBanner />
+        <div className="mx-auto flex min-h-[60vh] w-full max-w-xl items-center px-4">
+          <ErrorState
+            title="Could not load your account"
+            message={err instanceof Error ? err.message : "The account request failed. Try again."}
+            code={err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code ?? "") : undefined}
+            onRetry={() => void accountQuery.refetch()}
+          />
+        </div>
+      </>
+    );
+  }
+
   if (!account) {
     return (
       <>
@@ -318,7 +345,7 @@ function FoundrySignalRouter() {
   return (
     <>
       <OfflineBanner />
-      <AppShell account={account} onLogout={onLogout} alertCount={alertCount}>
+      <AppShell account={account} onLogout={onLogout} onSwitchWorkspace={onSwitchWorkspace} alertCount={alertCount}>
         {renderSection(account)}
       </AppShell>
     </>

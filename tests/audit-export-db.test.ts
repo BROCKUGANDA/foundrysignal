@@ -64,4 +64,19 @@ describe("audit export", () => {
     const rows = await exportAuditEvents({ action: ACTION, limit: 1 });
     expect(rows.length).toBe(1);
   });
+
+  test("CSV cells starting with formula triggers are neutralized", () => {
+    const csv = toCsv([
+      {
+        id: "1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        action: "TEST",
+        actor: "a@example.com",
+        targetType: "TEST",
+        targetId: "t",
+        summary: "=HYPERLINK(\"http://evil\")",
+      },
+    ]);
+    expect(csv).toContain("'=HYPERLINK(\"\"http://evil\"\")");
+  });
 });

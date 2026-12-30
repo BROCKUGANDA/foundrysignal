@@ -30,6 +30,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     body = (await res.json()) as ApiResponse<T>;
   } catch {
+    if (res.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("fs:unauthorized"));
+    }
+    if (res.status >= 500 || res.status === 429) {
+      throw new ApiClientError("UPSTREAM", `Server error (HTTP ${res.status}). Try again shortly.`, true, res.status);
+    }
+    throw new ApiClientError("INVALID_RESPONSE", "Malformed server response.", false, res.status);
+  }
+  if (!body || typeof body !== "object") {
+    if (res.status >= 500 || res.status === 429) {
+      throw new ApiClientError("UPSTREAM", `Server error (HTTP ${res.status}). Try again shortly.`, true, res.status);
+    }
     throw new ApiClientError("INVALID_RESPONSE", "Malformed server response.", false, res.status);
   }
   if (!body.success || body.error) {
@@ -61,6 +73,7 @@ export type SessionState = {
 };
 
 export type AccountState = {
+  userId: string;
   email: string;
   name: string | null;
   platformRole: string;

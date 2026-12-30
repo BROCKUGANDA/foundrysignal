@@ -18,6 +18,26 @@ export interface ConfirmationOutcome {
   error: string | null;
 }
 
+/** Broadcasts already-signed wire bytes; never signs. */
+export async function sendRawSolanaTransaction(rpcUrl: string, signedTransaction: string): Promise<string> {
+  const rpc = createSolanaRpc(rpcUrl);
+  return rpc
+    .sendTransaction(signedTransaction as Parameters<typeof rpc.sendTransaction>[0], {
+      encoding: "base64",
+      preflightCommitment: "confirmed",
+      maxRetries: 0n,
+    })
+    .send();
+}
+
+/** True when a send failure does not prove the transaction was rejected before broadcast. */
+export function isAmbiguousSolanaSendError(message: string): boolean {
+  if (/timeout|timed out|network|fetch|ECONN|socket|429|5\d\d|already processed|already been processed|duplicate/i.test(message)) {
+    return true;
+  }
+  return !/simulation failed|insufficient|invalid|blockhash not found|permanent|unauthorized|signature verification/i.test(message);
+}
+
 function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);

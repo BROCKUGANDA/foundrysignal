@@ -248,10 +248,28 @@ function BillingSection({
   // Deep link from /pricing (?checkout=<planCode>): workspace ADMINs go straight
   // into the Paystack checkout flow. Paid plans only; Explorer is free.
   React.useEffect(() => {
-    if (!requestedPlan || !canPurchase || !billing.data || !billing.data.workspace.configured) return;
-    if (autoCheckout.current === requestedPlan) return;
+    if (!requestedPlan || !canPurchase || !billing.data) return;
     const plan = billing.data.plans.find((p) => p.code === requestedPlan);
     if (!plan || plan.monthlyPriceMicros <= 0) return;
+    if (autoCheckout.current === requestedPlan) return;
+    const subscription = billing.data.workspace.subscription;
+    if (
+      subscription?.provider === "paystack" &&
+      subscription.status === "ACTIVE" &&
+      billing.data.workspace.plan.code === requestedPlan
+    ) {
+      // Already on this active Paystack plan: never start another checkout.
+      autoCheckout.current = requestedPlan;
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("checkout")) {
+          url.searchParams.delete("checkout");
+          window.history.replaceState({}, "", url.toString());
+        }
+      }
+      return;
+    }
+    if (!billing.data.workspace.configured) return;
     autoCheckout.current = requestedPlan;
     startCheckout.mutate(plan.code);
   }, [requestedPlan, canPurchase, billing.data, startCheckout]);
@@ -544,7 +562,7 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
   const [role, setRole] = useState("ANALYST");
 
   const invite = useMutation({
-    mutationFn: () => api.post(`/api/v1/workspaces/${account.activeWorkspaceId}/invitations`, { email, role }),
+    mutationFn: () => api.post(`/api/v1/workspaces/${account.activeWorkspaceId}/invitations`, { email: email.trim(), role }),
     onSuccess: () => {
       setEmail("");
       void qc.invalidateQueries({ queryKey: ["workspace-team"] });
@@ -625,7 +643,12 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
                     size="sm"
                     aria-label={`Role for ${m.email}`}
                     value={m.role}
-                    options={["OWNER", "ADMIN", "ANALYST", "VIEWER"].map((r) => ({ value: r, label: r }))}
+                    disabled={account.workspaceRole !== "OWNER" && !["ANALYST", "VIEWER"].includes(m.role)}
+                    options={(() => {
+                      const roles = account.workspaceRole === "OWNER" ? ["OWNER", "ADMIN", "ANALYST", "VIEWER"] : ["ANALYST", "VIEWER"];
+                      const withCurrent = roles.includes(m.role) ? roles : [...roles, m.role];
+                      return withCurrent.map((r) => ({ value: r, label: r }));
+                    })()}
                     onValueChange={(next) => changeRole.mutate({ memberId: m.membershipId, role: next })}
                   />
                 </div>
@@ -638,8 +661,14 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
             <CardContent className="flex flex-col gap-2">
               <div className="flex flex-wrap items-end gap-2">
                 <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@example.com" type="email" aria-label="Invite email" className="max-w-xs" />
-                <Select size="sm" aria-label="Invite role" value={role} onValueChange={setRole} options={["ADMIN", "ANALYST", "VIEWER"].map((r) => ({ value: r, label: r }))} />
-                <Button size="sm" disabled={!email || invite.isPending} loading={invite.isPending} onClick={() => invite.mutate()}>
+                <Select
+                  size="sm"
+                  aria-label="Invite role"
+                  value={role}
+                  onValueChange={setRole}
+                  options={(account.workspaceRole === "OWNER" ? ["ADMIN", "ANALYST", "VIEWER"] : ["ANALYST", "VIEWER"]).map((r) => ({ value: r, label: r }))}
+                />
+                <Button size="sm" disabled={!email.trim() || invite.isPending} loading={invite.isPending} onClick={() => invite.mutate()}>
                   Send invite
                 </Button>
               </div>
@@ -733,6 +762,8 @@ function MfaCard() {
   const [phase, setPhase] = React.useState<"idle" | "enrolling" | "codes">("idle");
   const [password, setPassword] = React.useState("");
   const [code, setCode] = React.useState("");
+  const [regenCode, setRegenCode] = React.useState("");
+  const [disableCode, setDisableCode] = React.useState("");
   const [recoveryCode, setRecoveryCode] = React.useState("");
   const [enrollment, setEnrollment] = React.useState<MfaEnrollment | null>(null);
   const [issuedCodes, setIssuedCodes] = React.useState<string[] | null>(null);
@@ -747,6 +778,8 @@ function MfaCard() {
     setIssuedCodes(null);
     setPassword("");
     setCode("");
+    setRegenCode("");
+    setDisableCode("");
     setRecoveryCode("");
   };
 
@@ -772,10 +805,10 @@ function MfaCard() {
     onError: (e) => toast.apiError("Code not accepted", e),
   });
   const regenerate = useMutation({
-    mutationFn: () => api.post<{ recoveryCodes: string[] }>("/api/v1/account/mfa/recovery", { code }),
+    mutationFn: () => api.post<{ recoveryCodes: string[] }>("/api/v1/account/mfa/recovery", { code: regenCode }),
     onSuccess: (data) => {
       setIssuedCodes(data.recoveryCodes);
-      setCode("");
+      setRegenCode("");
       setPhase("codes");
       refresh();
       toast.success("New recovery codes generated");
@@ -784,7 +817,7 @@ function MfaCard() {
   });
   const disable = useMutation({
     mutationFn: () => api.post<{ disabled: boolean }>("/api/v1/account/mfa/disable",
-      recoveryCode.trim() ? { recoveryCode: recoveryCode.trim() } : { code }),
+      recoveryCode.trim() ? { recoveryCode: recoveryCode.trim() } : { code: disableCode }),
     onSuccess: () => {
       resetLocal();
       refresh();
@@ -793,7 +826,7 @@ function MfaCard() {
     onError: (e) => toast.apiError("Two-factor authentication not disabled", e),
   });
 
-  const codeField = (id: string) => (
+  const codeField = (id: string, value: string, onChange: (next: string) => void) => (
     <Field id={id} label="Authentication code" hint="Six digits from your authenticator app." required>
       {(props) => (
         <Input
@@ -801,8 +834,8 @@ function MfaCard() {
           inputMode="numeric"
           pattern="[0-9]*"
           maxLength={8}
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 8))}
+          value={value}
+          onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 8))}
           autoComplete="one-time-code"
           placeholder="000000"
         />
@@ -847,11 +880,11 @@ function MfaCard() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-2">
                 <p className="fs-label">Replace recovery codes</p>
-                {codeField("fs-mfa-regen-code")}
+                {codeField("fs-mfa-regen-code", regenCode, setRegenCode)}
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={code.length < 6 || regenerate.isPending}
+                  disabled={regenCode.length < 6 || regenerate.isPending}
                   loading={regenerate.isPending}
                   onClick={() => regenerate.mutate()}
                 >
@@ -860,7 +893,7 @@ function MfaCard() {
               </div>
               <div className="flex flex-col gap-2">
                 <p className="fs-label">Turn off two-factor</p>
-                {codeField("fs-mfa-disable-code")}
+                {codeField("fs-mfa-disable-code", disableCode, setDisableCode)}
                 <Field id="fs-mfa-disable-recovery" label="Or use a recovery code">
                   {(props) => (
                     <Input
@@ -874,7 +907,7 @@ function MfaCard() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={(code.length < 6 && recoveryCode.trim().length < 8) || disable.isPending}
+                  disabled={(disableCode.length < 6 && recoveryCode.trim().length < 8) || disable.isPending}
                   loading={disable.isPending}
                   onClick={() => disable.mutate()}
                 >
@@ -929,7 +962,7 @@ function MfaCard() {
               <Button size="sm" variant="outline" onClick={() => copyText(enrollment.secret, "Secret")}>Copy</Button>
             </div>
             <p className="text-xs text-ink">2. Enter the code it shows to activate two-factor authentication.</p>
-            {codeField("fs-mfa-confirm-code")}
+            {codeField("fs-mfa-confirm-code", code, setCode)}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" disabled={code.length < 6 || confirm.isPending}
                 loading={confirm.isPending} loadingLabel="Verifying" onClick={() => confirm.mutate()}>

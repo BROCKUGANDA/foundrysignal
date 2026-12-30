@@ -2,7 +2,9 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
-import { generateWebhookSecret, WEBHOOK_EVENT_KINDS } from "@/lib/domain/webhooks/service";
+import { generateWebhookSecret, parseEventKinds, WEBHOOK_EVENT_KINDS } from "@/lib/domain/webhooks/service";
+import { withWorkspaceLock } from "@/lib/domain/billing/quota";
+import { assertPublicHttpUrl, ProviderError } from "@/lib/providers/framework";
 import { z } from "zod";
 
 /**
@@ -31,7 +33,7 @@ export const GET = handler(async ({ requestId }) => {
         id: e.id,
         url: e.url,
         description: e.description,
-        eventKinds: JSON.parse(e.eventKinds || "[]"),
+        eventKinds: parseEventKinds(e.eventKinds),
         active: e.active,
         failureCount: e.failureCount,
         lastSuccessAt: e.lastSuccessAt?.toISOString() ?? null,
@@ -48,20 +50,32 @@ export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
   const parsed = CreateEndpointSchema.parse(await req.json().catch(() => ({})));
-  const count = await db.webhookEndpoint.count({ where: { workspaceId: ctx.workspaceId } });
-  if (count >= 20) throw new ApiHttpError("CONFLICT", "This workspace already has 20 webhook endpoints.", false);
+  let publicUrl: URL;
+  try {
+    publicUrl = await assertPublicHttpUrl(parsed.url);
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      throw new ApiHttpError("VALIDATION_FAILED", "Webhook URL must be a public http(s) endpoint without credentials.", false);
+    }
+    throw err;
+  }
   const secret = generateWebhookSecret();
-  const endpoint = await db.webhookEndpoint.create({
-    data: {
-      workspaceId: ctx.workspaceId,
-      url: parsed.url,
-      description: parsed.description,
-      secret,
-      eventKinds: JSON.stringify(parsed.eventKinds),
-    },
+  const endpoint = await withWorkspaceLock(ctx.workspaceId, async (tx) => {
+    const count = await tx.webhookEndpoint.count({ where: { workspaceId: ctx.workspaceId } });
+    if (count >= 20) throw new ApiHttpError("CONFLICT", "This workspace already has 20 webhook endpoints.", false);
+    return tx.webhookEndpoint.create({
+      data: {
+        workspaceId: ctx.workspaceId,
+        url: publicUrl.toString(),
+        description: parsed.description,
+        secret,
+        eventKinds: JSON.stringify(parsed.eventKinds),
+      },
+    });
   });
   await recordAudit({
     actorId: ctx.userId,
+    workspaceId: ctx.workspaceId,
     action: "WEBHOOK_ENDPOINT_CREATED",
     targetType: "WebhookEndpoint",
     targetId: endpoint.id,

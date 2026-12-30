@@ -22,7 +22,7 @@ export const POST = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("VALIDATION_FAILED", issue, false);
   }
 
-  const user = await db.user.findUnique({ where: { id: ctx.userId }, select: { passwordHash: true } });
+  const user = await db.user.findUnique({ where: { id: ctx.userId }, select: { passwordHash: true, email: true } });
   if (!user) throw new ApiHttpError("UNAUTHENTICATED", "Session is no longer valid.", false);
 
   const valid = await verifyPassword(parsed.data.currentPassword, user.passwordHash);
@@ -30,14 +30,23 @@ export const POST = handler(async ({ req, requestId }) => {
     throw new ApiHttpError("UNAUTHENTICATED", "Current password is incorrect.", false);
   }
 
-  await db.user.update({
-    where: { id: ctx.userId },
-    data: { passwordHash: await hashPassword(parsed.data.newPassword) },
-  });
-
-  const revoked = await db.session.updateMany({
-    where: { userId: ctx.userId, revokedAt: null, id: { not: ctx.session.sessionId } },
-    data: { revokedAt: new Date() },
+  const passwordHash = await hashPassword(parsed.data.newPassword);
+  const normalizedEmail = user.email.trim().toLowerCase();
+  const revoked = await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: ctx.userId }, data: { passwordHash } });
+    const sessions = await tx.session.updateMany({
+      where: { userId: ctx.userId, revokedAt: null, id: { not: ctx.session.sessionId } },
+      data: { revokedAt: new Date() },
+    });
+    await tx.verificationToken.deleteMany({
+      where: {
+        OR: [
+          { identifier: ctx.userId, action: "MFA_CHALLENGE", usedAt: null },
+          { identifier: normalizedEmail, action: { in: ["PASSWORD_RESET", "VERIFY_EMAIL"] }, usedAt: null },
+        ],
+      },
+    });
+    return sessions;
   });
 
   await recordAudit({

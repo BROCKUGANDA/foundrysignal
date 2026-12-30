@@ -20,8 +20,17 @@ function fromAddress(): string {
   return process.env.EMAIL_FROM ?? "FoundrySignal <noreply@foundrysignal.aiazimara.com>";
 }
 
-function siteUrl(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL ?? "https://foundrysignal.aiazimara.com").replace(/\/+$/, "");
+ function siteUrl(): string {
+   return (process.env.NEXT_PUBLIC_SITE_URL ?? "https://foundrysignal.aiazimara.com").replace(/\/+$/, "");
+ }
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export async function sendEmail(input: { to: string; subject: string; html: string; text?: string }): Promise<EmailResult> {
@@ -84,11 +93,12 @@ export async function sendPasswordResetEmail(email: string, token: string): Prom
 }
 export async function sendWorkspaceInvitationEmail(email: string, token: string, workspaceName: string): Promise<EmailResult> {
   const url = `${siteUrl()}/auth?invite=${encodeURIComponent(token)}`;
+  const safeWorkspace = workspaceName.replace(/[\r\n]+/g, " ").trim();
   return sendEmail({
     to: email,
-    subject: `You're invited to the ${workspaceName} workspace on FoundrySignal`,
-    html: `<p>You have been invited to collaborate on the <strong>${workspaceName}</strong> workspace on FoundrySignal.</p><p><a href="${url}">Accept invitation</a></p><p>This invitation expires in 7 days. If you were not expecting it, you can ignore this message.</p>`,
-    text: `Accept the invitation to the ${workspaceName} workspace on FoundrySignal (expires in 7 days): ${url}`,
+    subject: `You're invited to the ${safeWorkspace} workspace on FoundrySignal`,
+    html: `<p>You have been invited to collaborate on the <strong>${escapeHtml(safeWorkspace)}</strong> workspace on FoundrySignal.</p><p><a href="${url}">Accept invitation</a></p><p>This invitation expires in 7 days. If you were not expecting it, you can ignore this message.</p>`,
+    text: `Accept the invitation to the ${safeWorkspace} workspace on FoundrySignal (expires in 7 days): ${url}`,
   });
 }
 

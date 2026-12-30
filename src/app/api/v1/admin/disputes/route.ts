@@ -17,6 +17,7 @@ export const GET = handler(async ({ req, requestId }) => {
     where: resolution === "ALL" ? {} : { resolution },
     orderBy: { createdAt: "desc" },
     take: 50,
+    include: { venture: { select: { name: true, slug: true } } },
   });
 
   const claimIds = [...new Set(disputes.map((d) => d.claimId).filter((v): v is string => !!v))];
@@ -44,8 +45,8 @@ export const GET = handler(async ({ req, requestId }) => {
           claimStatement: claim?.statement ?? null,
           claimCategory: claim?.category ?? null,
           claimStatus: claim?.status ?? null,
-          ventureName: claim?.venture?.name ?? null,
-          ventureSlug: claim?.venture?.slug ?? null,
+          ventureName: claim?.venture?.name ?? d.venture?.name ?? null,
+          ventureSlug: claim?.venture?.slug ?? d.venture?.slug ?? null,
         };
       }),
       requestId

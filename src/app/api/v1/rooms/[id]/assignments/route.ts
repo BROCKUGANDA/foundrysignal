@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { requireRoomMember, requireRoomRole } from "@/lib/domain/rooms/access";
+import { assertVentureVisible } from "@/lib/domain/ventures/access";
 import { z } from "zod";
 
 /**
@@ -49,9 +50,23 @@ export const POST = handler(async ({ req, requestId }) => {
     const isRoomMember = await db.researchRoomMember.findUnique({ where: { roomId_userId: { roomId: id, userId: parsed.assigneeId } } });
     if (!isRoomMember) throw new ApiHttpError("NOT_FOUND", "Assignee is not a member of this room.", false);
   }
+  if (parsed.ventureId) {
+    const venture = await db.venture.findUnique({
+      where: { id: parsed.ventureId },
+      select: { id: true, visibility: true, workspaceId: true },
+    });
+    if (!venture) throw new ApiHttpError("NOT_FOUND", "Venture not found.", false);
+    await assertVentureVisible(ctx, venture);
+  }
   if (parsed.reportId) {
-    const report = await db.researchReport.findUnique({ where: { id: parsed.reportId }, select: { workspaceId: true } });
+    const report = await db.researchReport.findUnique({
+      where: { id: parsed.reportId },
+      select: { workspaceId: true, ventureId: true },
+    });
     if (!report || report.workspaceId !== ctx.workspaceId) throw new ApiHttpError("NOT_FOUND", "Report not found.", false);
+    if (parsed.ventureId && report.ventureId !== parsed.ventureId) {
+      throw new ApiHttpError("VALIDATION_FAILED", "The report does not belong to the selected venture.", false);
+    }
   }
   const assignment = await db.researchAssignment.create({
     data: {
@@ -87,13 +102,17 @@ export const PATCH = handler(async ({ req, requestId }) => {
     requireRoomRole(room, "REVIEWER");
   }
 
-  const updated = await db.researchAssignment.update({
-    where: { id: assignment.id },
+  const changed = await db.researchAssignment.updateMany({
+    where: { id: assignment.id, roomId: id, status: assignment.status },
     data: { status: parsed.status, resolutionNote: parsed.resolutionNote },
   });
+  if (changed.count !== 1) {
+    throw new ApiHttpError("CONFLICT", "Assignment changed during review; refresh and retry.", false);
+  }
   if (parsed.status === "APPROVED" || parsed.status === "CHANGES_REQUESTED") {
     await recordAudit({
       actorId: ctx.userId,
+      workspaceId: ctx.workspaceId,
       action: "ROOM_ASSIGNMENT_REVIEWED",
       targetType: "ResearchAssignment",
       targetId: assignment.id,
@@ -101,5 +120,5 @@ export const PATCH = handler(async ({ req, requestId }) => {
       metadata: { reportId: assignment.reportId, roomId: id },
     });
   }
-  return { payload: ok({ id: updated.id, status: updated.status }, requestId) };
+  return { payload: ok({ id: assignment.id, status: parsed.status }, requestId) };
 });

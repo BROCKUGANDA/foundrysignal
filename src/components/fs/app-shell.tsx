@@ -16,6 +16,7 @@ import {
   ThemeToggle,
   ThemeMenuItems,
   Badge,
+  Select,
   Tooltip,
   cn,
   type GlyphName,
@@ -49,11 +50,13 @@ const ACCOUNT_NAV: NavEntry[] = [{ section: "settings", label: "Settings", glyph
 export function AppShell({
   account,
   onLogout,
+  onSwitchWorkspace,
   alertCount,
   children,
 }: {
   account: AccountState;
   onLogout: () => void;
+  onSwitchWorkspace?: (workspaceId: string) => Promise<void> | void;
   alertCount: number;
   children: React.ReactNode;
 }) {
@@ -68,6 +71,10 @@ export function AppShell({
   const menuButtonRef = React.useRef<HTMLButtonElement>(null);
   const wasSidebarOpen = React.useRef(false);
 
+  const activeWorkspace =
+    account.workspaces.find((workspace) => workspace.id === account.activeWorkspaceId) ??
+    account.workspaces[0] ??
+    null;
   const caps = useQuery({
     queryKey: ["capabilities"],
     queryFn: () => api.get<Capabilities>("/api/v1/capabilities"),
@@ -235,9 +242,24 @@ export function AppShell({
         <div className="shrink-0 px-2.5 pb-2">
           <div className="fs-panel fs-memo bg-surface-2 p-3">
             <div className="fs-label">Workspace</div>
-            <div className="mt-1 truncate text-xs font-medium text-ink">
-              {account.workspaces[0]?.name ?? "—"}
-            </div>
+            {account.workspaces.length > 1 && onSwitchWorkspace ? (
+              <div className="mt-1">
+                <Select
+                  size="sm"
+                  aria-label="Active workspace"
+                  value={activeWorkspace?.id ?? ""}
+                  onValueChange={(workspaceId) => void onSwitchWorkspace(workspaceId)}
+                  options={account.workspaces.map((workspace) => ({
+                    value: workspace.id,
+                    label: `${workspace.name} · ${workspace.role}`,
+                  }))}
+                />
+              </div>
+            ) : (
+              <div className="mt-1 truncate text-xs font-medium text-ink">
+                {activeWorkspace?.name ?? "—"}
+              </div>
+            )}
             <div className="fs-data mt-0.5 text-2xs text-ink-faint">
               role: {account.workspaceRole.toLowerCase()}
             </div>
@@ -290,6 +312,7 @@ export function AppShell({
               aria-label="Search ventures"
               type="search"
               size="sm"
+              maxLength={200}
               insetStart={30}
             />
           </form>
@@ -319,7 +342,7 @@ export function AppShell({
       {/* ── Mobile tab bar ─────────────────────────────────────────── */}
       <nav
         aria-label="Primary"
-        className="fs-glass fs-safe-bottom fixed inset-x-0 bottom-0 z-30 flex items-stretch border-t border-[var(--fs-border)] lg:hidden"
+        className="fs-glass fs-safe-bottom fixed inset-x-0 bottom-0 z-30 flex items-stretch overflow-x-auto border-t border-[var(--fs-border)] lg:hidden"
       >
         {platformEntries.map((entry) => {
           const active = isActive(entry);
@@ -329,7 +352,7 @@ export function AppShell({
               type="button"
               onClick={() => go(entry.section)}
               aria-current={active ? "page" : undefined}
-              className="fs-press flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 px-1 pt-1.5"
+              className="fs-press flex min-h-[52px] min-w-[64px] flex-1 shrink-0 flex-col items-center justify-center gap-0.5 px-1 pt-1.5"
               style={{ color: active ? "var(--fs-accent-fg)" : "var(--fs-text-muted)" }}
             >
               <Glyph name={entry.glyph} size={18} />

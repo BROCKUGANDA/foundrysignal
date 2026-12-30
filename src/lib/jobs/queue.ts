@@ -52,31 +52,58 @@ function backoffDelayMs(attempt: number): number {
   return Math.round(jitter);
 }
 
+function isUniqueConstraintError(err: unknown): boolean {
+  return !!err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002";
+}
+
 export async function enqueue(opts: EnqueueOptions): Promise<string> {
-  // Idempotency: same key returns existing job instead of duplicating
-  const existing = await db.jobRecord.findUnique({ where: { idempotencyKey: opts.idempotencyKey } });
-  if (existing && existing.status !== "DEAD" && existing.status !== "COMPLETED") {
+  const data = {
+    kind: opts.kind,
+    idempotencyKey: opts.idempotencyKey,
+    payloadJson: JSON.stringify(opts.payload),
+    queue: opts.queue ?? "default",
+    maxAttempts: opts.maxAttempts ?? 5,
+    timeoutMs: opts.timeoutMs ?? 60_000,
+    priority: opts.priority ?? 0,
+    runAt: new Date(Date.now() + (opts.delayMs ?? 0)),
+  };
+  try {
+    const job = await db.jobRecord.create({ data });
+    void publishWake();
+    return job.id;
+  } catch (err) {
+    if (!isUniqueConstraintError(err)) throw err;
+    const existing = await db.jobRecord.findUnique({ where: { idempotencyKey: opts.idempotencyKey } });
+    if (!existing) throw err;
+    if (existing.status === "DEAD" || existing.status === "COMPLETED") {
+      const reset = await db.jobRecord.updateMany({
+        where: { id: existing.id, status: existing.status },
+        data: {
+          status: "QUEUED",
+          payloadJson: data.payloadJson,
+          queue: data.queue,
+          maxAttempts: data.maxAttempts,
+          timeoutMs: data.timeoutMs,
+          priority: data.priority,
+          runAt: data.runAt,
+          attempts: 0,
+          leasedUntil: null,
+          startedAt: null,
+          finishedAt: null,
+          failureClass: null,
+          lastError: null,
+          logsJson: null,
+        },
+      });
+      if (reset.count === 1) {
+        void publishWake();
+        return existing.id;
+      }
+      const latest = await db.jobRecord.findUnique({ where: { idempotencyKey: opts.idempotencyKey } });
+      return latest?.id ?? existing.id;
+    }
     return existing.id;
   }
-  if (existing) {
-    await db.jobRecord.delete({ where: { id: existing.id } });
-  }
-  const job = await db.jobRecord.create({
-    data: {
-      kind: opts.kind,
-      idempotencyKey: opts.idempotencyKey,
-      payloadJson: JSON.stringify(opts.payload),
-      queue: opts.queue ?? "default",
-      maxAttempts: opts.maxAttempts ?? 5,
-      timeoutMs: opts.timeoutMs ?? 60_000,
-      priority: opts.priority ?? 0,
-      runAt: new Date(Date.now() + (opts.delayMs ?? 0)),
-    },
-  });
-  // Nudge workers in every process (no-op without REDIS_URL). The row above is
-  // already durable, so a lost wake only costs one poll interval.
-  void publishWake();
-  return job.id;
 }
 
 function classifyFailure(err: unknown): JobFailureClass {
@@ -114,20 +141,26 @@ async function runJob(jobId: string): Promise<void> {
   if (!job) return;
   const handler = registry.get(job.kind);
   const attempt = job.attempts + 1;
+  const claimedLease = job.leasedUntil;
   const logs: string[] = [];
   const log = (message: string, data?: Record<string, unknown>) => {
     logs.push(JSON.stringify({ t: Date.now(), message, ...data }));
   };
 
   if (!handler) {
-    await db.jobRecord.update({
-      where: { id: job.id },
-      data: { status: "DEAD", failureClass: "PERMANENT", lastError: `No handler registered for kind ${job.kind}`, attempts: attempt, finishedAt: new Date() },
+    await db.jobRecord.updateMany({
+      where: { id: job.id, status: "RUNNING", leasedUntil: claimedLease },
+      data: { status: "DEAD", failureClass: "PERMANENT", lastError: `No handler registered for kind ${job.kind}`, attempts: attempt, finishedAt: new Date(), leasedUntil: null },
     });
     return;
   }
 
+  let timer: NodeJS.Timeout | undefined;
   try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Job timeout after ${job.timeoutMs}ms`)), job.timeoutMs);
+      if (timer && typeof timer === "object" && "unref" in timer) timer.unref();
+    });
     await Promise.race([
       handler({
         jobId: job.id,
@@ -135,20 +168,18 @@ async function runJob(jobId: string): Promise<void> {
         payload: JSON.parse(job.payloadJson) as Record<string, unknown>,
         log,
       }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Job timeout after ${job.timeoutMs}ms`)), job.timeoutMs)
-      ),
+      timeout,
     ]);
-    await db.jobRecord.update({
-      where: { id: job.id },
-      data: { status: "COMPLETED", attempts: attempt, finishedAt: new Date(), logsJson: logs.join("\n"), lastError: null, failureClass: null },
+    await db.jobRecord.updateMany({
+      where: { id: job.id, status: "RUNNING", leasedUntil: claimedLease },
+      data: { status: "COMPLETED", attempts: attempt, finishedAt: new Date(), logsJson: logs.join("\n"), lastError: null, failureClass: null, leasedUntil: null },
     });
   } catch (err) {
     const failureClass = classifyFailure(err);
     const message = String(err).slice(0, 500);
     const willRetry = failureClass === "TRANSIENT" && attempt < job.maxAttempts;
-    await db.jobRecord.update({
-      where: { id: job.id },
+    await db.jobRecord.updateMany({
+      where: { id: job.id, status: "RUNNING", leasedUntil: claimedLease },
       data: {
         status: willRetry ? "FAILED" : "DEAD",
         attempts: attempt,
@@ -160,6 +191,8 @@ async function runJob(jobId: string): Promise<void> {
         leasedUntil: null,
       },
     });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -212,18 +245,23 @@ export function stopWorker(): void {
 }
 
 async function requeueExpiredLeases(): Promise<void> {
+  const now = new Date();
   const expired = await db.jobRecord.findMany({
-    where: { status: "RUNNING", leasedUntil: { lte: new Date() } },
+    where: { status: "RUNNING", leasedUntil: { lte: now } },
     take: 10,
   });
   for (const job of expired) {
-    const willRetry = job.attempts < job.maxAttempts;
-    await db.jobRecord.update({
-      where: { id: job.id },
+    const nextAttempt = job.attempts + 1;
+    const willRetry = nextAttempt < job.maxAttempts;
+    await db.jobRecord.updateMany({
+      where: { id: job.id, status: "RUNNING", leasedUntil: { lte: now } },
       data: {
         status: willRetry ? "FAILED" : "DEAD",
+        attempts: { increment: 1 },
         lastError: (job.lastError ?? "") + " | lease expired",
-        runAt: willRetry ? new Date(Date.now() + backoffDelayMs(job.attempts)) : undefined,
+        runAt: willRetry ? new Date(Date.now() + backoffDelayMs(nextAttempt)) : undefined,
+        finishedAt: willRetry ? undefined : new Date(),
+        leasedUntil: null,
         failureClass: job.failureClass ?? "TRANSIENT",
       },
     });

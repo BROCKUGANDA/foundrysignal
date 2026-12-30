@@ -1,6 +1,7 @@
 import { handler, ok } from "@/lib/contracts/http";
 import { requireAuth, requirePlatformRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 /**
  * Issuer review queue for moderators (spec 5R/5T): applications awaiting
@@ -63,7 +64,7 @@ export const GET = handler(async ({ req, requestId }) => {
         applicationId: s.applicationId,
         venture: vById.get(s.application.ventureId) ?? null,
         kind: s.kind,
-        fields: JSON.parse(s.fieldsJson) as Record<string, unknown>,
+        fields: safeJsonParse<Record<string, unknown>>(s.fieldsJson, {}),
         message: s.message,
         disputeId: s.disputeId,
         status: s.status,

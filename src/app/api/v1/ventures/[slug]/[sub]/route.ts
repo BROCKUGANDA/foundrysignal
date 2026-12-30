@@ -145,7 +145,7 @@ export const POST = handler(async ({ req, requestId }) => {
     await db.ventureHistoryEvent.create({
       data: { ventureId: venture.id, kind: "IDENTITY_LINKED", summary: `${parsed.displayName} attributed as ${parsed.role} (SELF_ASSERTED)` },
     });
-    await recordAudit({ actorId: ctx.userId, action: "FOUNDER_ATTRIBUTE", targetType: "VENTURE", targetId: venture.id, summary: `${parsed.displayName} as ${parsed.role}` });
+    await recordAudit({ actorId: ctx.userId, workspaceId: ctx.workspaceId, action: "FOUNDER_ATTRIBUTE", targetType: "VENTURE", targetId: venture.id, summary: `${parsed.displayName} as ${parsed.role}` });
     return { payload: ok({ founderId: founder.id, linkId: link.id, attribution: "SELF_ASSERTED" }, requestId), status: 201 };
   }
 
@@ -158,11 +158,19 @@ export const POST = handler(async ({ req, requestId }) => {
     if (existingMint && existingMint.ventureId !== venture.id) {
       throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
     }
-    const tokenAsset = await db.tokenAsset.upsert({
-      where: { mint: parsed.mint },
-      create: { ventureId: venture.id, mint: parsed.mint, association: "CLAIMED" },
-      update: {},
-    });
+    let tokenAsset;
+    try {
+      tokenAsset = await db.tokenAsset.create({
+        data: { ventureId: venture.id, mint: parsed.mint, association: "CLAIMED" },
+      });
+    } catch (err) {
+      if (!(err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002")) throw err;
+      const raced = await db.tokenAsset.findUnique({ where: { mint: parsed.mint } });
+      if (!raced || raced.ventureId !== venture.id) {
+        throw new ApiHttpError("CONFLICT", "That token mint is already associated with another venture.", false);
+      }
+      tokenAsset = raced;
+    }
     const jobs: string[] = [];
     jobs.push(
       await enqueue({
@@ -181,19 +189,26 @@ export const POST = handler(async ({ req, requestId }) => {
       })
     );
     await db.ventureHistoryEvent.create({ data: { ventureId: venture.id, kind: "TOKEN_ASSOCIATED", summary: `Token ${parsed.mint} associated (claimed)` } });
-    void emitWebhookEvent(ctx.workspaceId, "token.associated", { ventureId: venture.id, slug: venture.slug, mint: parsed.mint }).catch(() => undefined);
+    void emitWebhookEvent(
+      ctx.workspaceId,
+      "token.associated",
+      { ventureId: venture.id, slug: venture.slug, mint: parsed.mint },
+      `token.associated:${venture.id}:${parsed.mint}`,
+    ).catch(() => undefined);
     return { payload: ok({ tokenAssetId: tokenAsset.id, jobs }, requestId), status: 202 };
   }
 
   if (sub === "refresh") {
-    // Re-collection: website + repos + mint + market
+    // Re-collection: website + repos + mint + market. Time-bucket keys make
+    // rapid repeat clicks idempotent instead of piling duplicate jobs.
+    const bucket = Math.floor(Date.now() / 300_000);
     const jobs: string[] = [];
     if (venture.website) {
       jobs.push(
         await enqueue({
           kind: "collect_website",
           priority: collectionPriority,
-          idempotencyKey: `collect_website:${venture.id}:${Date.now()}`,
+          idempotencyKey: `collect_website:${venture.id}:${bucket}`,
           payload: { ventureId: venture.id, url: venture.website },
         })
       );
@@ -204,7 +219,7 @@ export const POST = handler(async ({ req, requestId }) => {
         await enqueue({
           kind: "collect_github_repo",
           priority: collectionPriority,
-          idempotencyKey: `collect_gh_repo:${venture.id}:${r.owner}/${r.name}:${Date.now()}`,
+          idempotencyKey: `collect_gh_repo:${venture.id}:${r.owner}/${r.name}:${bucket}`,
           payload: { ventureId: venture.id, owner: r.owner, repo: r.name },
         })
       );
@@ -214,16 +229,16 @@ export const POST = handler(async ({ req, requestId }) => {
       jobs.push(
         await enqueue({
           kind: "collect_solana_mint",
-        priority: collectionPriority,
-          idempotencyKey: `collect_sol_mint:${venture.id}:${t.mint}:${Date.now()}`,
+          priority: collectionPriority,
+          idempotencyKey: `collect_sol_mint:${venture.id}:${t.mint}:${bucket}`,
           payload: { ventureId: venture.id, mint: t.mint },
         })
       );
       jobs.push(
         await enqueue({
           kind: "collect_market_snapshot",
-        priority: collectionPriority,
-          idempotencyKey: `market_snap:${venture.id}:${t.mint}:${Date.now()}`,
+          priority: collectionPriority,
+          idempotencyKey: `market_snap:${venture.id}:${t.mint}:${bucket}`,
           payload: { ventureId: venture.id, mint: t.mint },
         })
       );
@@ -231,7 +246,7 @@ export const POST = handler(async ({ req, requestId }) => {
     jobs.push(
       await enqueue({
         kind: "evaluate_alerts",
-        idempotencyKey: `alerts:${venture.id}:${Date.now()}`,
+        idempotencyKey: `alerts:${venture.id}:${bucket}`,
         payload: { ventureId: venture.id },
       })
     );

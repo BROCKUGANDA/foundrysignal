@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/fs/ui/button";
 import { Badge } from "@/components/fs/ui/badge";
 import { Glyph } from "@/components/fs/brand/glyphs";
+import { timeAgo } from "@/lib/fs/utils";
 
 /**
  * ResearchComposer — grounded question input.
@@ -218,9 +219,9 @@ export function RunStatusStrip({ run, className }: { run: ResearchRunStatus; cla
       <Badge tone={tone} dot={isWorking}>
         {run.status.toLowerCase()}
       </Badge>
-      <span className="fs-data text-2xs text-ink-faint">started {run.createdAt}</span>
+      <span className="fs-data text-2xs text-ink-faint">started {timeAgo(run.createdAt)}</span>
       {run.finishedAt ? (
-        <span className="fs-data text-2xs text-ink-faint">finished {run.finishedAt}</span>
+        <span className="fs-data text-2xs text-ink-faint">finished {timeAgo(run.finishedAt)}</span>
       ) : null}
       {run.validationStatus ? (
         <Badge tone={run.validationStatus === "VALID" ? "success" : "warning"} size="sm">

@@ -3,7 +3,8 @@
 import { describe, test, expect, afterAll } from "bun:test";
 import { db } from "@/lib/db";
 import { hashPassword, sha256, emailHash } from "@/lib/auth/session";
-import { ROLE_RANK } from "@/lib/auth/context";
+import { ROLE_RANK, requireWorkspaceRole, type AuthContext } from "@/lib/auth/context";
+import { requireRoomRole, type RoomContext } from "@/lib/domain/rooms/access";
 
 // NOTE: route-level auth is exercised via E2E (agent-browser); these tests
 // verify the service-layer building blocks and tenant isolation invariants.
@@ -73,6 +74,21 @@ describe("role ranking", () => {
     expect(ROLE_RANK.ADMIN).toBe(2);
     expect(ROLE_RANK.ANALYST).toBe(1);
     expect(ROLE_RANK.VIEWER).toBe(0);
+  });
+
+  test("unknown workspace and room roles fail closed", () => {
+    const ctx = {
+      session: { sessionId: "s", userId: "u", activeWsId: "w", expiresAt: new Date() },
+      userId: "u",
+      platformRole: "USER",
+      workspaceId: "w",
+      workspaceRole: "ADMIN",
+    } as AuthContext;
+    for (const role of ["admin", "__proto__", "constructor", "SUPERUSER"]) {
+      expect(() => requireWorkspaceRole({ ...ctx, workspaceRole: role as AuthContext["workspaceRole"] }, "ADMIN")).toThrow();
+      const room = { ...ctx, roomId: "r", roomRole: role } as unknown as RoomContext;
+      expect(() => requireRoomRole(room, "VIEWER")).toThrow();
+    }
   });
 });
 

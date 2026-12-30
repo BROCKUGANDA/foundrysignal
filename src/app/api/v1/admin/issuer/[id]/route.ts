@@ -2,6 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requirePlatformRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { withSerializableRetry } from "@/lib/domain/shared/tx";
 import { z } from "zod";
 
 const PatchSchema = z.object({
@@ -22,9 +23,24 @@ export const PATCH = handler(async ({ req, requestId }) => {
   const application = id ? await db.issuerApplication.findUnique({ where: { id } }) : null;
   if (!application) throw new ApiHttpError("NOT_FOUND", "Issuer application not found.", false);
 
-  const updated = await db.issuerApplication.update({
-    where: { id: application.id },
-    data: { status: parsed.status, reviewNote: parsed.reviewNote, reviewerId: ctx.userId, reviewedAt: new Date() },
+  const updated = await withSerializableRetry(async (tx) => {
+    const next = await tx.issuerApplication.update({
+      where: { id: application.id },
+      data: { status: parsed.status, reviewNote: parsed.reviewNote, reviewerId: ctx.userId, reviewedAt: new Date() },
+    });
+    if (parsed.status === "REVOKED") {
+      // Revocation ends the authority behind every pending submission.
+      await tx.issuerSubmission.updateMany({
+        where: { applicationId: application.id, status: "PENDING" },
+        data: {
+          status: "REJECTED",
+          reviewNote: "Rejected automatically: issuer application was revoked.",
+          reviewerId: ctx.userId,
+          reviewedAt: new Date(),
+        },
+      });
+    }
+    return next;
   });
   await recordAudit({
     actorId: ctx.userId,

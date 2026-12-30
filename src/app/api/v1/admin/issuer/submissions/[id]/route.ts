@@ -3,6 +3,7 @@ import { requireAuth, requirePlatformRole } from "@/lib/auth/context";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { withSerializableRetry } from "@/lib/domain/shared/tx";
 import { normalizeWebsite } from "@/lib/domain/ventures/service";
+import { safeJsonParse } from "@/lib/contracts/guards";
 import { z } from "zod";
 
 const PatchSchema = z.object({
@@ -32,7 +33,7 @@ export const PATCH = handler(async ({ req, requestId }) => {
     if (submission.status !== "PENDING") {
       throw new ApiHttpError("CONFLICT", `Submission was already ${submission.status.toLowerCase()}.`, false);
     }
-    if (submission.application.status !== "APPROVED") {
+    if (parsed.status === "APPROVED" && submission.application.status !== "APPROVED") {
       throw new ApiHttpError("FORBIDDEN", "Issuer authority is no longer approved for this application.", false);
     }
 
@@ -42,7 +43,7 @@ export const PATCH = handler(async ({ req, requestId }) => {
     });
     if (claim.count !== 1) throw new ApiHttpError("CONFLICT", "Submission changed during review.", false);
 
-    const fields = JSON.parse(submission.fieldsJson) as Record<string, string>;
+    const fields = safeJsonParse<Record<string, string>>(submission.fieldsJson, {});
     const ventureId = submission.application.ventureId;
     const applied: string[] = [];
 
@@ -53,14 +54,15 @@ export const PATCH = handler(async ({ req, requestId }) => {
       }
       if (typeof fields.website === "string" && fields.website) {
         const normalized = normalizeWebsite(fields.website);
-        if (normalized) {
-          const clash = await tx.venture.findUnique({ where: { websiteKey: normalized.domain } });
-          if (clash && clash.id !== ventureId) {
-            throw new ApiHttpError("CONFLICT", "Another venture already owns this website identity.", false);
-          }
-          update.website = normalized.url;
-          update.websiteKey = normalized.domain;
+        if (!normalized) {
+          throw new ApiHttpError("VALIDATION_FAILED", "Submission website URL is not a valid public http(s) URL.", false);
         }
+        const clash = await tx.venture.findUnique({ where: { websiteKey: normalized.domain } });
+        if (clash && clash.id !== ventureId) {
+          throw new ApiHttpError("CONFLICT", "Another venture already owns this website identity.", false);
+        }
+        update.website = normalized.url;
+        update.websiteKey = normalized.domain;
       }
       if (Object.keys(update).length > 0) {
         await tx.venture.update({ where: { id: ventureId }, data: update });
@@ -72,10 +74,13 @@ export const PATCH = handler(async ({ req, requestId }) => {
     }
 
     if (parsed.status === "APPROVED" && submission.kind === "RESPONSE" && submission.disputeId) {
-      await tx.disputeRecord.update({
-        where: { id: submission.disputeId },
+      const resolved = await tx.disputeRecord.updateMany({
+        where: { id: submission.disputeId, resolution: "OPEN" },
         data: { resolution: "RESOLVED", resolutionNote: parsed.reviewNote ?? "Founder response accepted.", resolvedAt: new Date() },
       });
+      if (resolved.count !== 1) {
+        throw new ApiHttpError("CONFLICT", "The linked dispute is no longer open.", false);
+      }
     }
 
     return { submission, ventureId, applied };

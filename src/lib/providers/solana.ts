@@ -90,17 +90,27 @@ export function parseMintExtensions(bytes: Uint8Array): string[] {
   return found;
 }
 
+/** Host-only label for a Solana RPC endpoint; never persist credentials/paths. */
+export function rpcHostLabel(endpoint: string): string {
+  try {
+    const url = new URL(endpoint);
+    return url.host || "solana-rpc";
+  } catch {
+    return "solana-rpc";
+  }
+}
+
 export class SolanaAdapter {
   private clients: Array<{ endpoint: string; rpc: Rpc<SolanaRpcApi> }>;
   private endpoint: string;
   private heliusConfigured: boolean;
 
   constructor(opts?: { endpoint?: string; fallbackEndpoint?: string; heliusApiKey?: string }) {
-    this.endpoint = opts?.endpoint ?? process.env.SOLANA_RPC_URL ?? FALLBACK_RPC;
+    const explicitEndpoint = opts?.endpoint?.trim();
+    this.endpoint = explicitEndpoint || process.env.SOLANA_RPC_URL || FALLBACK_RPC;
     const fallback =
       opts?.fallbackEndpoint ??
-      process.env.SOLANA_RPC_FALLBACK_URL ??
-      "";
+      (explicitEndpoint ? "" : process.env.SOLANA_RPC_FALLBACK_URL ?? "");
     this.heliusConfigured = !!(opts?.heliusApiKey ?? process.env.HELIUS_API_KEY);
     this.clients = [{ endpoint: this.endpoint, rpc: createSolanaRpc(this.endpoint) }];
     if (fallback.trim() && fallback.trim() !== this.endpoint) {

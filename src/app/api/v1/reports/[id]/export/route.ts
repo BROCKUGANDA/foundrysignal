@@ -3,6 +3,7 @@ import { handler, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth } from "@/lib/auth/context";
 import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { db } from "@/lib/db";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 interface Section {
   id: string;
@@ -28,8 +29,8 @@ export const GET = handler(async ({ req, requestId }) => {
     select: { name: true, slug: true },
   });
 
-  const sections = JSON.parse(report.sectionsJson) as Section[];
-  const citations = JSON.parse(report.citationsJson) as Citation;
+  const sections = safeJsonParse<Section[]>(report.sectionsJson, []);
+  const citations = safeJsonParse<Citation>(report.citationsJson, {});
 
   const md: string[] = [];
   md.push(`# ${report.title}`);

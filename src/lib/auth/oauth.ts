@@ -125,6 +125,7 @@ export async function completeOAuth(input: {
   isNew: boolean;
   mfaRequired: boolean;
   challenge: string | null;
+  inviteToken: string | null;
 }> {
   const provider = parseProvider(input.provider);
   const { clientId, clientSecret } = providerConfig(provider);
@@ -212,6 +213,7 @@ export async function completeOAuth(input: {
 
   let user = await db.user.findUnique({ where: { emailHash: eHash } });
   let isNew = false;
+  let createdWorkspaceId: string | null = null;
   if (user && user.status !== "ACTIVE") {
     throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
   }
@@ -223,16 +225,30 @@ export async function completeOAuth(input: {
     );
   }
   if (!user) {
-    user = await db.user.create({
-      data: {
-        email: normalizedEmail,
-        emailHash: eHash,
-        passwordHash: await hashPassword(randomBytes(32).toString("base64url")),
-        platformRole: "USER",
-        userType: "VENTURE_INVESTOR",
-        emailVerifiedAt: new Date(),
-      },
+    const passwordHash = await hashPassword(randomBytes(32).toString("base64url"));
+    const created = await db.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
+        data: {
+          email: normalizedEmail,
+          emailHash: eHash,
+          passwordHash,
+          platformRole: "USER",
+          userType: "VENTURE_INVESTOR",
+          emailVerifiedAt: new Date(),
+        },
+      });
+      const ws = await tx.workspace.create({
+        data: {
+          name: "Personal workspace",
+          slug: slugifyWorkspace(`ws-${createdUser.id.slice(-8)}`),
+          kind: "PERSONAL",
+        },
+      });
+      await tx.membership.create({ data: { workspaceId: ws.id, userId: createdUser.id, role: "OWNER" } });
+      return { user: createdUser, workspaceId: ws.id };
     });
+    user = created.user;
+    createdWorkspaceId = created.workspaceId;
     isNew = true;
   }
 
@@ -240,6 +256,10 @@ export async function completeOAuth(input: {
   if (mfa?.enabled) {
     const challenge = await issueMfaChallenge(user.id);
     if (!challenge) throw new ApiHttpError("INTERNAL", "Could not issue a second-factor challenge.", false);
+    const mfaWorkspaceId =
+      createdWorkspaceId ??
+      (await db.membership.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "asc" } }))?.workspaceId ??
+      null;
     await recordAudit({
       actorId: user.id,
       action: isNew ? "AUTH_OAUTH_REGISTER" : "AUTH_OAUTH_SIGNIN",
@@ -248,24 +268,20 @@ export async function completeOAuth(input: {
       summary: `${provider} sign-in requires second factor`,
       metadata: { ip: input.ip, provider },
     });
-    return { userId: user.id, workspaceId: null, isNew, mfaRequired: true, challenge };
+    return {
+      userId: user.id,
+      workspaceId: mfaWorkspaceId,
+      isNew,
+      mfaRequired: true,
+      challenge,
+      inviteToken: state.inviteToken ?? null,
+    };
   }
 
-  let workspaceId: string | null = null;
-  if (isNew) {
-    const ws = await db.workspace.create({
-      data: {
-        name: "Personal workspace",
-        slug: slugifyWorkspace(`ws-${user.id.slice(-8)}`),
-        kind: "PERSONAL",
-      },
-    });
-    await db.membership.create({ data: { workspaceId: ws.id, userId: user.id, role: "OWNER" } });
-    workspaceId = ws.id;
-  } else {
-    const membership = await db.membership.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "asc" } });
-    workspaceId = membership?.workspaceId ?? null;
-  }
+  const workspaceId =
+    createdWorkspaceId ??
+    (await db.membership.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "asc" } }))?.workspaceId ??
+    null;
   const session = await createSession(user.id, workspaceId ?? undefined);
 
   if (state.inviteToken) {
@@ -286,5 +302,5 @@ export async function completeOAuth(input: {
     summary: `${provider} ${isNew ? "registration" : "sign-in"}`,
     metadata: { ip: input.ip, provider },
   });
-  return { userId: user.id, workspaceId, isNew, mfaRequired: false, challenge: null };
+  return { userId: user.id, workspaceId, isNew, mfaRequired: false, challenge: null, inviteToken: state.inviteToken ?? null };
 }

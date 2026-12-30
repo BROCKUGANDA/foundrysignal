@@ -68,7 +68,11 @@ export async function requirePlatformRole(ctx: AuthContext, roles: PlatformRole[
 
 /** Service-layer authorization: workspace role must meet the required rank. */
 export function requireWorkspaceRole(ctx: AuthContext, min: WorkspaceRole): void {
-  if (ROLE_RANK[ctx.workspaceRole] < ROLE_RANK[min]) {
+  const rank = Object.prototype.hasOwnProperty.call(ROLE_RANK, ctx.workspaceRole)
+    ? ROLE_RANK[ctx.workspaceRole]
+    : -1;
+  const minRank = Object.prototype.hasOwnProperty.call(ROLE_RANK, min) ? ROLE_RANK[min] : Number.POSITIVE_INFINITY;
+  if (rank < minRank) {
     throw new ApiHttpError("FORBIDDEN", `Requires ${min} role in this workspace.`, false);
   }
 }

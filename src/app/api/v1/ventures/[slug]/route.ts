@@ -3,6 +3,7 @@ import { resolveSession } from "@/lib/auth/session";
 import { requireAuth } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { assertVentureVisible } from "@/lib/domain/ventures/access";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 export const GET = handler(async ({ requestId, req }) => {
   // Guest discovery: a PUBLIC venture dossier is readable without an account
@@ -137,9 +138,9 @@ export const GET = handler(async ({ requestId, req }) => {
         onchainObservations: venture.onchainObs.map((o) => ({
           id: o.id,
           kind: o.kind,
-          payload: JSON.parse(String(o.payload)),
+          payload: safeJsonParse<unknown>(String(o.payload), null),
           slot: o.slot?.toString() ?? null,
-          dataSources: JSON.parse(String(o.dataSources)),
+          dataSources: safeJsonParse<string[]>(String(o.dataSources), []),
           observationTime: o.observationTime.toISOString(),
           providerLimitations: o.providerLimitations,
         })),

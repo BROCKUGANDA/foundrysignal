@@ -62,7 +62,9 @@ export async function exportAuditEvents(filter: AuditExportFilter = {}): Promise
 export function toCsv(rows: AuditExportRow[]): string {
   const header = ["id", "createdAt", "action", "actor", "targetType", "targetId", "summary"];
   const escape = (value: string | null): string => {
-    const v = value ?? "";
+    const raw = value ?? "";
+    // Neutralize spreadsheet formula triggers before RFC 4180 quoting.
+    const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
     return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
   };
   const lines = [header.join(",")];

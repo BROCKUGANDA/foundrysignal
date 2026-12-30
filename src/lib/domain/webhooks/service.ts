@@ -13,6 +13,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { db } from "@/lib/db";
 import { guardedFetch } from "@/lib/providers/framework";
+import { safeJsonParse } from "@/lib/contracts/guards";
 
 export const WEBHOOK_EVENT_KINDS = [
   "venture.created",
@@ -23,6 +24,13 @@ export const WEBHOOK_EVENT_KINDS = [
   "alert.triggered",
 ] as const;
 export type WebhookEventKind = (typeof WEBHOOK_EVENT_KINDS)[number];
+
+/** Parses the stored eventKinds JSON; malformed or non-array values mean all events. */
+export function parseEventKinds(raw: string | null | undefined): string[] {
+  const parsed = safeJsonParse<unknown>(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((value): value is string => typeof value === "string");
+}
 
 const MAX_ATTEMPTS = 8;
 const DISABLE_AFTER_FAILURES = 50;
@@ -62,7 +70,7 @@ export async function emitWebhookEvent(
   const body = JSON.stringify({ id: eventId, kind, createdAt: new Date().toISOString(), data });
   let queued = 0;
   for (const endpoint of endpoints) {
-    const kinds = JSON.parse(endpoint.eventKinds || "[]") as string[];
+    const kinds = parseEventKinds(endpoint.eventKinds);
     if (kinds.length > 0 && !kinds.includes(kind)) continue;
     try {
       await db.webhookDelivery.create({
@@ -104,28 +112,42 @@ export async function queueWebhookTest(endpointId: string, workspaceId: string):
   }
 }
 
-/** One delivery attempt. Returns DELIVERED/FAILED and schedules the retry.
- * `fetchImpl` is a test seam defaulting to the SSRF-safe pinned fetch. */
+export type WebhookAttemptOutcome = "DELIVERED" | "FAILED" | "SKIPPED";
+
+/** One delivery attempt. Claims the delivery atomically, then posts the signed
+ * payload with the SSRF-safe pinned fetch. Only the HTTP status matters; the
+ * response body is discarded and may be JSON/empty (204). */
 export async function attemptDelivery(
   deliveryId: string,
   fetchImpl: typeof guardedFetch = guardedFetch
-): Promise<"DELIVERED" | "FAILED"> {
+): Promise<WebhookAttemptOutcome> {
   const delivery = await db.webhookDelivery.findUnique({ where: { id: deliveryId }, include: { endpoint: true } });
   if (!delivery || delivery.status === "DELIVERED" || delivery.status === "DEAD") return "FAILED";
   const endpoint = delivery.endpoint;
   if (!endpoint.active) {
-    await db.webhookDelivery.update({ where: { id: delivery.id }, data: { status: "DEAD", lastError: "Endpoint disabled." } });
+    await db.webhookDelivery.updateMany({
+      where: { id: delivery.id, status: { in: ["PENDING", "FAILED"] } },
+      data: { status: "DEAD", lastError: "Endpoint disabled.", nextAttemptAt: new Date() },
+    });
     return "FAILED";
   }
+  const now = new Date();
+  const leaseUntil = new Date(now.getTime() + DELIVERY_TIMEOUT_MS + 5000);
+  const claim = await db.webhookDelivery.updateMany({
+    where: { id: delivery.id, status: { in: ["PENDING", "FAILED"] }, nextAttemptAt: { lte: now } },
+    data: { nextAttemptAt: leaseUntil },
+  });
+  if (claim.count !== 1) return "SKIPPED";
+
   const attempts = delivery.attempts + 1;
   let responseStatus: number | null = null;
   let error: string | null = null;
   try {
-    // SSRF-safe POST: the URL was validated at registration, and every hop is
-    // re-validated and pinned to its checked address at delivery time too.
     const res = await fetchImpl(endpoint.url, {
       timeoutMs: DELIVERY_TIMEOUT_MS,
-      maxBytes: 64 * 1024,
+      maxBytes: 1024,
+      discardBody: true,
+      requireTextContentType: false,
       method: "POST",
       body: delivery.payloadJson,
       headers: {
@@ -143,10 +165,11 @@ export async function attemptDelivery(
   }
 
   if (!error) {
-    await db.webhookDelivery.update({
-      where: { id: delivery.id },
-      data: { status: "DELIVERED", attempts, responseStatus, deliveredAt: new Date(), lastError: null },
+    const done = await db.webhookDelivery.updateMany({
+      where: { id: delivery.id, nextAttemptAt: leaseUntil, status: { in: ["PENDING", "FAILED"] } },
+      data: { status: "DELIVERED", attempts, responseStatus, deliveredAt: new Date(), lastError: null, nextAttemptAt: leaseUntil },
     });
+    if (done.count !== 1) return "SKIPPED";
     await db.webhookEndpoint.update({
       where: { id: endpoint.id },
       data: { lastSuccessAt: new Date(), failureCount: 0 },
@@ -156,8 +179,8 @@ export async function attemptDelivery(
 
   const dead = attempts >= MAX_ATTEMPTS;
   const backoffMs = Math.min(60 * 60 * 1000, 2 ** attempts * 1000) * (0.5 + Math.random());
-  await db.webhookDelivery.update({
-    where: { id: delivery.id },
+  const failed = await db.webhookDelivery.updateMany({
+    where: { id: delivery.id, nextAttemptAt: leaseUntil },
     data: {
       status: dead ? "DEAD" : "FAILED",
       attempts,
@@ -166,6 +189,7 @@ export async function attemptDelivery(
       nextAttemptAt: new Date(Date.now() + backoffMs),
     },
   });
+  if (failed.count !== 1) return "SKIPPED";
   const { failureCount } = await db.webhookEndpoint.update({
     where: { id: endpoint.id },
     data: { lastFailureAt: new Date(), failureCount: { increment: 1 } },
@@ -177,7 +201,7 @@ export async function attemptDelivery(
 }
 
 /** Worker pass: attempts every due delivery. Returns counts. */
-export async function processDueWebhookDeliveries(limit = 20): Promise<{ delivered: number; failed: number }> {
+export async function processDueWebhookDeliveries(limit = 20): Promise<{ delivered: number; failed: number; skipped: number }> {
   const due = await db.webhookDelivery.findMany({
     where: { status: { in: ["PENDING", "FAILED"] }, nextAttemptAt: { lte: new Date() } },
     orderBy: { nextAttemptAt: "asc" },
@@ -186,10 +210,12 @@ export async function processDueWebhookDeliveries(limit = 20): Promise<{ deliver
   });
   let delivered = 0;
   let failed = 0;
+  let skipped = 0;
   for (const d of due) {
     const outcome = await attemptDelivery(d.id);
     if (outcome === "DELIVERED") delivered += 1;
+    else if (outcome === "SKIPPED") skipped += 1;
     else failed += 1;
   }
-  return { delivered, failed };
+  return { delivered, failed, skipped };
 }

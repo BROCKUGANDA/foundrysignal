@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { registerJob, enqueue } from "@/lib/jobs/queue";
 import { GithubAdapter } from "@/lib/providers/github";
 import { collectWebsite } from "@/lib/providers/website";
-import { SolanaAdapter, isValidSolanaAddress, summarizeHolderDistribution } from "@/lib/providers/solana";
+import { SolanaAdapter, isValidSolanaAddress, rpcHostLabel, summarizeHolderDistribution } from "@/lib/providers/solana";
 import { classifyTokenAsset } from "@/lib/solana/asset-class";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
@@ -340,7 +340,7 @@ registerJob("collect_solana_mint", async (ctx) => {
       kind: "MINT_METADATA",
       payload: JSON.stringify(info),
       slot: BigInt(info.slot),
-      dataSources: JSON.stringify([`solana-rpc:${solana.rpcEndpoint}`]),
+      dataSources: JSON.stringify([`solana-rpc:${rpcHostLabel(solana.rpcEndpoint)}`]),
       observationTime: new Date(),
       providerLimitations: "Public RPC; no historical indexing; extension details limited without Helius",
     },
@@ -362,7 +362,7 @@ registerJob("collect_solana_mint", async (ctx) => {
           note: "Largest token accounts only; pools/exchange custody obscure beneficial ownership.",
         }),
         slot: BigInt(largest.slot),
-        dataSources: JSON.stringify([`solana-rpc:${solana.rpcEndpoint}`]),
+        dataSources: JSON.stringify([`solana-rpc:${rpcHostLabel(solana.rpcEndpoint)}`]),
         observationTime: new Date(),
         providerLimitations: "getTokenLargestAccounts is capped at 20 accounts; no beneficial-owner resolution",
       },

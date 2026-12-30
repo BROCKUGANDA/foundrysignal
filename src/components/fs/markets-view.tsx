@@ -253,25 +253,29 @@ function QuotePreview({
   const [lastQuote, setLastQuote] = useState<{ inputMint: string; outputMint: string; amount: string } | null>(null);
 
   const quote = useMutation({
-    mutationFn: () => api.post<QuoteResult>("/api/v1/markets", { inputMint: inMint, outputMint: outMint, amount, slippageBps: 50 }),
-    onSuccess: () => {
-      setLastQuote({ inputMint: inMint, outputMint: outMint, amount });
+    mutationFn: (vars: { inputMint: string; outputMint: string; amount: string }) =>
+      api.post<QuoteResult>("/api/v1/markets", { ...vars, slippageBps: 50 }),
+    onSuccess: (_data, vars) => {
+      setLastQuote(vars);
       toast.success("Real quote retrieved — preview only, execution gated");
     },
     onError: (e) => toast.apiError("Quote unavailable", e),
   });
 
   const recordIntent = useMutation({
-    mutationFn: () =>
-      api.post<{ intent: OrderIntent; readiness: TradingReadiness; note: string }>("/api/v1/trading/order-intents", {
-        inputMint: lastQuote?.inputMint ?? inMint,
-        outputMint: lastQuote?.outputMint ?? outMint,
-        amount: lastQuote?.amount ?? amount,
+    mutationFn: () => {
+      if (!lastQuote) throw new Error("Get a fresh quote before recording an order intent.");
+      return api.post<{ intent: OrderIntent; readiness: TradingReadiness; note: string }>("/api/v1/trading/order-intents", {
+        inputMint: lastQuote.inputMint,
+        outputMint: lastQuote.outputMint,
+        amount: lastQuote.amount,
         slippageBps: 50,
-      }),
+      });
+    },
     onSuccess: () => {
       toast.success("Order intent recorded — retained as a gated record, nothing executed");
       setLastQuote(null);
+      quote.reset();
       onIntentRecorded();
     },
     onError: (e) => toast.apiError("Order intent not recorded", e),
@@ -318,7 +322,7 @@ function QuotePreview({
             aria-label="Quote preview"
             onSubmit={(e) => {
               e.preventDefault();
-              quote.mutate();
+              quote.mutate({ inputMint: inMint, outputMint: outMint, amount });
             }}
           >
             <Field id="q-in" label="Input mint">
@@ -375,6 +379,8 @@ function QuotePreview({
               <Button
                 size="sm"
                 variant="outline"
+                disabled={!lastQuote || recordIntent.isPending}
+                disabledReason={!lastQuote ? "Get a fresh quote before recording" : undefined}
                 onClick={() => recordIntent.mutate()}
                 loading={recordIntent.isPending}
                 loadingLabel="Recording intent"

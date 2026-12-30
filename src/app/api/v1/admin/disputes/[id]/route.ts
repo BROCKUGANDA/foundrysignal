@@ -24,15 +24,20 @@ export const PATCH = handler(async ({ req, requestId }) => {
 
   const dispute = await db.disputeRecord.findUnique({ where: { id } });
   if (!dispute) throw new ApiHttpError("NOT_FOUND", "Dispute not found.", false);
+  if (dispute.resolution !== "OPEN") {
+    throw new ApiHttpError("CONFLICT", "This dispute has already been resolved.", false);
+  }
 
-  const updated = await db.disputeRecord.update({
-    where: { id: dispute.id },
+  const changed = await db.disputeRecord.updateMany({
+    where: { id: dispute.id, resolution: "OPEN" },
     data: {
       resolution: parsed.data.resolution,
       resolutionNote: parsed.data.resolutionNote ?? dispute.resolutionNote,
       resolvedAt: new Date(),
     },
   });
+  if (changed.count !== 1) throw new ApiHttpError("CONFLICT", "This dispute was resolved by another reviewer.", false);
+  const updated = await db.disputeRecord.findUniqueOrThrow({ where: { id: dispute.id } });
 
   await recordAudit({
     actorId: ctx.userId,

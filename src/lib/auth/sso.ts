@@ -18,7 +18,7 @@ import { createPublicKey, randomBytes, verify as cryptoVerify } from "node:crypt
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
-import { acceptInvitation } from "@/lib/domain/workspaces/invitations";
+import { acceptInvitation, revokePendingInvitationsForEmail } from "@/lib/domain/workspaces/invitations";
 import { assertSeatAvailable } from "@/lib/domain/workspaces/seats";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
@@ -100,7 +100,7 @@ export async function discoverSso(fetchImpl: FetchImpl, issuer: string): Promise
   return data;
 }
 
-export async function startSso(input: { inviteToken?: string; fetchImpl?: FetchImpl } = {}): Promise<{ url: string }> {
+export async function startSso(input: { inviteToken?: string; fetchImpl?: FetchImpl } = {}): Promise<{ url: string; state: string }> {
   const { issuer, clientId } = ssoConfig();
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const discovery = await discoverSso(fetchImpl, issuer);
@@ -127,7 +127,7 @@ export async function startSso(input: { inviteToken?: string; fetchImpl?: FetchI
     code_challenge: pkceChallenge(verifier),
     code_challenge_method: "S256",
   });
-  return { url: `${discovery.authorization_endpoint}?${query.toString()}` };
+  return { url: `${discovery.authorization_endpoint}?${query.toString()}`, state };
 }
 
 interface DecodedJwt {
@@ -229,6 +229,7 @@ export async function completeSso(input: {
   isNew: boolean;
   mfaRequired: boolean;
   challenge: string | null;
+  inviteToken: string | null;
 }> {
   const { issuer, clientId, clientSecret } = ssoConfig();
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
@@ -299,6 +300,7 @@ export async function completeSso(input: {
   }
 
   const configuredWorkspaceId = process.env.SSO_DEFAULT_WORKSPACE_ID?.trim();
+  let configuredWorkspace: { id: string } | null = null;
   if (configuredWorkspaceId) {
     const workspace = await db.workspace.findUnique({ where: { id: configuredWorkspaceId }, select: { id: true } });
     if (!workspace) {
@@ -308,9 +310,12 @@ export async function completeSso(input: {
     if (!isEntitled(entitlements, "ssoScim")) {
       throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for this workspace's plan.", false);
     }
+    configuredWorkspace = workspace;
   }
 
   const eHash = emailHash(email);
+  const configuredRole = (process.env.SSO_DEFAULT_ROLE ?? "ANALYST").toUpperCase();
+  const role = (WORKSPACE_ROLES as readonly string[]).includes(configuredRole) ? configuredRole : "ANALYST";
   let user = await db.user.findUnique({ where: { emailHash: eHash } });
   let isNew = false;
   if (user && user.status !== "ACTIVE") {
@@ -323,21 +328,58 @@ export async function completeSso(input: {
       false,
     );
   }
+
+  let targetWorkspaceId: string | null = null;
   if (!user) {
-    if (!configuredWorkspaceId) {
+    if (!configuredWorkspace) {
       throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for any workspace on this account.", false);
     }
-    user = await db.user.create({
-      data: {
-        email,
-        emailHash: eHash,
-        passwordHash: await hashPassword(randomBytes(32).toString("base64url")),
-        platformRole: "USER",
-        userType: "VENTURE_INVESTOR",
-        emailVerifiedAt: new Date(),
-      },
+    const passwordHash = await hashPassword(randomBytes(32).toString("base64url"));
+    user = await withWorkspaceLock(configuredWorkspace.id, async (tx) => {
+      await assertSeatAvailable(tx, configuredWorkspace.id);
+      const created = await tx.user.create({
+        data: {
+          email,
+          emailHash: eHash,
+          passwordHash,
+          platformRole: "USER",
+          userType: "VENTURE_INVESTOR",
+          emailVerifiedAt: new Date(),
+        },
+      });
+      await tx.membership.create({ data: { workspaceId: configuredWorkspace.id, userId: created.id, role } });
+      await revokePendingInvitationsForEmail(tx, configuredWorkspace.id, eHash);
+      return created;
     });
     isNew = true;
+    targetWorkspaceId = configuredWorkspace.id;
+  } else if (configuredWorkspace) {
+    await withWorkspaceLock(configuredWorkspace.id, async (tx) => {
+      const membership = await tx.membership.findUnique({
+        where: { workspaceId_userId: { workspaceId: configuredWorkspace.id, userId: user!.id } },
+      });
+      if (!membership) {
+        await assertSeatAvailable(tx, configuredWorkspace.id);
+        await tx.membership.create({ data: { workspaceId: configuredWorkspace.id, userId: user!.id, role } });
+      }
+      await revokePendingInvitationsForEmail(tx, configuredWorkspace.id, eHash);
+    });
+    targetWorkspaceId = configuredWorkspace.id;
+  } else {
+    const memberships = await db.membership.findMany({ where: { userId: user.id }, orderBy: { createdAt: "asc" } });
+    for (const membership of memberships) {
+      const entitlements = await getEntitlements(membership.workspaceId);
+      if (isEntitled(entitlements, "ssoScim")) {
+        targetWorkspaceId = membership.workspaceId;
+        break;
+      }
+    }
+    if (!targetWorkspaceId) {
+      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for any workspace on this account.", false);
+    }
+    await withWorkspaceLock(targetWorkspaceId, async (tx) => {
+      await revokePendingInvitationsForEmail(tx, targetWorkspaceId!, eHash);
+    });
   }
 
   const mfa = await db.mfaCredential.findUnique({ where: { userId: user.id } });
@@ -352,48 +394,17 @@ export async function completeSso(input: {
       summary: "SSO sign-in requires second factor",
       metadata: { ip: input.ip, issuer: discovery.issuer },
     });
-    return { userId: user.id, workspaceId: null, isNew, mfaRequired: true, challenge };
+    return {
+      userId: user.id,
+      workspaceId: targetWorkspaceId,
+      isNew,
+      mfaRequired: true,
+      challenge,
+      inviteToken: state.inviteToken ?? null,
+    };
   }
 
-  // SSO is an Enterprise feature. Provision into the configured SSO workspace
-  // (with a seat check), or an existing membership whose workspace grants
-  // ssoScim. Never create a personal workspace for an SSO-only sign-in.
-  let workspaceId: string | null = null;
-  const ssoWorkspaceId = process.env.SSO_DEFAULT_WORKSPACE_ID?.trim();
-  if (ssoWorkspaceId) {
-    const workspace = await db.workspace.findUnique({ where: { id: ssoWorkspaceId } });
-    if (!workspace) {
-      throw new ApiHttpError("CONFIGURATION_REQUIRED", "SSO_DEFAULT_WORKSPACE_ID does not exist.", false);
-    }
-    const entitlements = await getEntitlements(workspace.id);
-    if (!isEntitled(entitlements, "ssoScim")) {
-      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for this workspace's plan.", false);
-    }
-    const configuredRole = (process.env.SSO_DEFAULT_ROLE ?? "ANALYST").toUpperCase();
-    const role = (WORKSPACE_ROLES as readonly string[]).includes(configuredRole) ? configuredRole : "ANALYST";
-    await withWorkspaceLock(workspace.id, async (tx) => {
-      const membership = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: workspace.id, userId: user.id } } });
-      if (!membership) {
-        await assertSeatAvailable(tx, workspace.id);
-        await tx.membership.create({ data: { workspaceId: workspace.id, userId: user.id, role } });
-      }
-    });
-    workspaceId = workspace.id;
-  } else {
-    const memberships = await db.membership.findMany({ where: { userId: user.id }, orderBy: { createdAt: "asc" } });
-    for (const membership of memberships) {
-      const entitlements = await getEntitlements(membership.workspaceId);
-      if (isEntitled(entitlements, "ssoScim")) {
-        workspaceId = membership.workspaceId;
-        break;
-      }
-    }
-    if (!workspaceId) {
-      throw new ApiHttpError("FORBIDDEN", "SSO is not enabled for any workspace on this account.", false);
-    }
-  }
-
-  const session = await createSession(user.id, workspaceId ?? undefined);
+  const session = await createSession(user.id, targetWorkspaceId ?? undefined);
 
   if (state.inviteToken) {
     try {
@@ -411,5 +422,12 @@ export async function completeSso(input: {
     summary: `SSO ${isNew ? "registration" : "sign-in"}`,
     metadata: { ip: input.ip, issuer: discovery.issuer, domain },
   });
-  return { userId: user.id, workspaceId, isNew, mfaRequired: false, challenge: null };
+  return {
+    userId: user.id,
+    workspaceId: targetWorkspaceId,
+    isNew,
+    mfaRequired: false,
+    challenge: null,
+    inviteToken: state.inviteToken ?? null,
+  };
 }
