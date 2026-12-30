@@ -1,4 +1,5 @@
 import { db } from "@/lib/db";
+import { promoteBootstrapAdminIfEligible } from "@/lib/auth/bootstrap-admin";
 import { hashPassword, verifyPassword, createSession, destroyCurrentSession, emailHash, sha256 } from "./session";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { USER_TYPES } from "@/lib/contracts/api";
@@ -312,6 +313,9 @@ export async function loginUser(input: unknown, ip: string) {
   }
   clearLoginThrottle(email, ip);
   await clearSharedLoginThrottle(email, ip);
+  if (user.emailVerifiedAt) {
+    await promoteBootstrapAdminIfEligible(user).catch(() => undefined);
+  }
 
   // A correct password is step one only for accounts with an enabled second
   // factor. No session is created here: the client must exchange the

@@ -19,6 +19,7 @@ import { deflateRawSync } from "node:zlib";
 import { DOMParser, type Document as XmlDocument, type Element as XmlElement, type Node as XmlNode } from "@xmldom/xmldom";
 import { SignedXml } from "xml-crypto";
 import { db } from "@/lib/db";
+import { promoteBootstrapAdminIfEligible } from "@/lib/auth/bootstrap-admin";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { acceptInvitation, revokePendingInvitationsForEmail } from "@/lib/domain/workspaces/invitations";
@@ -511,6 +512,10 @@ async function completeSsoIdentity(input: {
     await withWorkspaceLock(targetWorkspaceId, async (tx) => {
       await revokePendingInvitationsForEmail(tx, targetWorkspaceId!, eHash);
     });
+  }
+
+  if (user.emailVerifiedAt) {
+    await promoteBootstrapAdminIfEligible(user).catch(() => undefined);
   }
 
   const mfa = await db.mfaCredential.findUnique({ where: { userId: user.id } });

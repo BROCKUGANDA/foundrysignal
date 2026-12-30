@@ -41,18 +41,13 @@ export async function register() {
     if (adminEmail) {
       const { db } = await import("@/lib/db");
       const { emailHash } = await import("@/lib/auth/session");
-      const { recordAudit } = await import("@/lib/domain/shared/audit");
+      const { promoteBootstrapAdminIfEligible } = await import("@/lib/auth/bootstrap-admin");
       const user = await db.user.findUnique({ where: { emailHash: emailHash(adminEmail) } });
-      if (user && user.platformRole !== "PLATFORM_ADMIN") {
-        await db.user.update({ where: { id: user.id }, data: { platformRole: "PLATFORM_ADMIN" } });
-        await recordAudit({
-          actorId: null,
-          action: "AUTH_ROLE_BOOTSTRAP",
-          targetType: "USER",
-          targetId: user.id,
-          summary: `PLATFORM_ADMIN granted via ADMIN_BOOTSTRAP_EMAIL at boot`,
-        });
-        console.log(JSON.stringify({ level: "info", component: "instrumentation", message: "Admin bootstrap applied" }));
+      if (user && !user.emailVerifiedAt) {
+        console.log(JSON.stringify({ level: "info", component: "instrumentation", message: "Admin bootstrap deferred: account email not verified yet" }));
+      } else if (user) {
+        const promoted = await promoteBootstrapAdminIfEligible(user);
+        if (promoted) console.log(JSON.stringify({ level: "info", component: "instrumentation", message: "Admin bootstrap applied" }));
       }
     }
   } catch (err) {

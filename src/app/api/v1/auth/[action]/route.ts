@@ -3,6 +3,7 @@ import { z } from "zod";
 import { handler, ApiHttpError } from "@/lib/contracts/http";
 import { acceptTerms, registerUser, loginUser, logoutUser, requestVerificationEmail } from "@/lib/auth/service";
 import { requireAuth } from "@/lib/auth/context";
+import { promoteBootstrapAdminIfEligible } from "@/lib/auth/bootstrap-admin";
 import { resolveSession, sha256, emailHash, hashPassword } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { sendPasswordResetEmail } from "@/lib/domain/email/service";
@@ -77,7 +78,10 @@ async function verifyEmailToken(body: unknown) {
   if (account.status !== "ACTIVE") {
     throw new ApiHttpError("FORBIDDEN", "This account is not active.", false);
   }
-  if (record.usedAt) return { verified: true, alreadyUsed: true };
+  if (record.usedAt) {
+    if (account.emailVerifiedAt) await promoteBootstrapAdminIfEligible(account).catch(() => undefined);
+    return { verified: true, alreadyUsed: true };
+  }
   if (record.expires < new Date()) {
     throw new ApiHttpError("VALIDATION_FAILED", "This verification link has expired. Register again to receive a fresh one.", false);
   }
@@ -96,6 +100,10 @@ async function verifyEmailToken(body: unknown) {
   });
   if (!outcome.alreadyUsed && outcome.userId) {
     await recordAudit({ actorId: outcome.userId, action: "AUTH_EMAIL_VERIFY", targetType: "USER", targetId: outcome.userId, summary: "Email verified" });
+  }
+  if (outcome.userId) {
+    const verified = await db.user.findUnique({ where: { id: outcome.userId } }).catch(() => null);
+    if (verified) await promoteBootstrapAdminIfEligible(verified).catch(() => undefined);
   }
   return { verified: true, alreadyUsed: outcome.alreadyUsed };
 }

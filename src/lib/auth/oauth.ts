@@ -16,6 +16,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
+import { promoteBootstrapAdminIfEligible } from "@/lib/auth/bootstrap-admin";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { acceptInvitation } from "@/lib/domain/workspaces/invitations";
@@ -264,6 +265,10 @@ export async function completeOAuth(input: {
     user = created.user;
     createdWorkspaceId = created.workspaceId;
     isNew = true;
+  }
+
+  if (user.emailVerifiedAt) {
+    await promoteBootstrapAdminIfEligible(user).catch(() => undefined);
   }
 
   const mfa = await db.mfaCredential.findUnique({ where: { userId: user.id } });
