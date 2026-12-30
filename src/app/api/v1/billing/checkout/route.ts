@@ -3,7 +3,7 @@ import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { initializeCheckout } from "@/lib/domain/billing/paystack";
-import { resolveAllowedOrigin } from "@/lib/domain/billing/origin";
+import { publicRequestOrigin, resolveAllowedOrigin } from "@/lib/domain/billing/origin";
 
 // Financial actions require workspace ADMIN+ (F-10): a VIEWER must never be
 // able to start a purchase for the workspace.
@@ -17,7 +17,7 @@ export const POST = handler(async ({ req, requestId }) => {
   const user = await db.user.findUnique({ where: { id: ctx.userId }, select: { email: true } });
   if (!user) throw new ApiHttpError("NOT_FOUND", "Account not found.", false);
 
-  const origin = resolveAllowedOrigin(req.headers.get("origin"), new URL(req.url).origin);
+  const origin = resolveAllowedOrigin(req.headers.get("origin"), publicRequestOrigin(req));
   const checkout = await initializeCheckout({
     workspaceId: ctx.workspaceId,
     userId: ctx.userId,

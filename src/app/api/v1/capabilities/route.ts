@@ -77,14 +77,18 @@ export const GET = handler(async ({ requestId }) => {
       };
     })(),
     aiResearch: (() => {
-      // Computed from real provider configuration, never assumed: the z-ai
-      // driver needs a valid .z-ai-config (baseUrl + apiKey). Without it a
-      // research run fails with an explicit configuration error.
+      // Computed from real provider configuration, never assumed: a driver is
+      // usable with AI_BASE_URL + AI_API_KEY, GITHUB_TOKEN (GitHub Models), or
+      // a valid .z-ai-config file. Without one research runs fail explicitly.
       const available = isAiConfigured();
       return {
         available,
         level: available ? "REAL_LLM" : "NOT_CONFIGURED",
-        requiredEnv: available ? [] : ["Z_AI_CONFIG (baseUrl + apiKey)"],
+        requiredEnv: available
+          ? []
+          : [
+              "CLOUDFLARE_API_TOKEN or AI_BASE_URL + AI_API_KEY + AI_MODEL or GITHUB_TOKEN or Z_AI_CONFIG (baseUrl + apiKey)",
+            ],
         note: available
           ? "AI research analyst is configured."
           : "No AI provider credentials found; research runs fail with an explicit configuration error.",

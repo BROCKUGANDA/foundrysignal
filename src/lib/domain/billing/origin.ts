@@ -17,10 +17,33 @@ function isLocalHost(host: string): boolean {
 }
 
 /**
+ * Public origin the browser used to reach this deployment. Behind Render,
+ * Cloudflare or another reverse proxy `req.url` can carry an internal host
+ * (e.g. http://localhost:10000) while the Host header carries the public host;
+ * using the Host header keeps same-origin billing calls working on every
+ * deployed hostname (custom domain, Render URL) without weakening CSRF checks.
+ */
+export function publicRequestOrigin(req: { headers: Headers; url: string }): string {
+  const fallback = normalizeOrigin(req.url);
+  const host = req.headers.get("host")?.trim();
+  if (!host || /[\s/\\@]/.test(host)) return fallback ?? req.url;
+  const forwardedProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const fallbackProto = fallback ? new URL(fallback).protocol.replace(":", "") : "https";
+  const protocol = forwardedProto === "http" || forwardedProto === "https" ? forwardedProto : fallbackProto;
+  try {
+    const url = new URL(`${protocol}://${host}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return fallback ?? req.url;
+    return url.origin;
+  } catch {
+    return fallback ?? req.url;
+  }
+}
+
+/**
  * Resolves a validated redirect/return origin. The client-supplied Origin
  * header is never trusted on its own: it must match an allowlisted origin —
- * NEXT_PUBLIC_SITE_URL, APP_URL, NEXT_PUBLIC_APP_URL, ALLOWED_ORIGINS, or the
- * deployment origin for local development.
+ * NEXT_PUBLIC_SITE_URL, APP_URL, NEXT_PUBLIC_APP_URL, ALLOWED_ORIGINS, the
+ * request's public origin (same-origin), or a local host in development.
  */
 export function resolveAllowedOrigin(originHeader: string | null, requestOrigin: string): string {
   const configured = [
