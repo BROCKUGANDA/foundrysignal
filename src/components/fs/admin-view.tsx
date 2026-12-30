@@ -811,10 +811,31 @@ interface AdminBillingSummary {
 }
 
 function BillingOverviewSection() {
+  const qc = useQueryClient();
   const billing = useQuery({
     queryKey: ["admin-billing"],
     queryFn: () => api.get<AdminBillingSummary>("/api/v1/admin/billing"),
     refetchInterval: 30_000,
+  });
+  const [workspaceId, setWorkspaceId] = React.useState("");
+  const [planCode, setPlanCode] = React.useState("RESEARCHER");
+  const [months, setMonths] = React.useState("1");
+  const [reason, setReason] = React.useState("");
+  const grant = useMutation({
+    mutationFn: (action: "grant_plan" | "revoke_to_explorer") =>
+      api.post("/api/v1/admin/billing", {
+        action,
+        workspaceId: workspaceId.trim(),
+        planCode: action === "grant_plan" ? planCode : undefined,
+        months: action === "grant_plan" && months ? Number(months) : null,
+        reason: reason.trim(),
+      }),
+    onSuccess: () => {
+      toast.success("Billing action applied");
+      void qc.invalidateQueries({ queryKey: ["admin-billing"] });
+      setReason("");
+    },
+    onError: (e) => toast.apiError("Billing action failed", e),
   });
   if (billing.isError) return <ErrorState title="Billing summary unavailable" message={(billing.error as Error).message} onRetry={() => billing.refetch()} />;
   return (
@@ -838,6 +859,22 @@ function BillingOverviewSection() {
               Missing: {billing.data.status.missingEnv.join(", ") || "none"} · unconfigured plans: {billing.data.status.unconfiguredPlans.join(", ") || "none"} · run `bun run billing:paystack:setup`.
             </p>
           )}
+          <Card>
+            <CardContent className="flex flex-col gap-2">
+              <div className="fs-label">Manual plan control</div>
+              <p className="text-2xs text-ink-muted">Grant or revoke a workspace plan (manual entitlement override). All actions are audited.</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Input value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} placeholder="Workspace ID" aria-label="Workspace ID" />
+                <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required)" aria-label="Reason" />
+                <Select value={planCode} onValueChange={setPlanCode} options={[{value:"RESEARCHER",label:"Researcher"},{value:"PROFESSIONAL",label:"Professional"},{value:"TEAM",label:"Team"},{value:"ENTERPRISE",label:"Enterprise"}]} aria-label="Plan code" />
+                <Input value={months} onChange={(e) => setMonths(e.target.value)} placeholder="Months (blank = no expiry)" aria-label="Months" />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" disabled={!workspaceId.trim() || reason.trim().length < 8 || grant.isPending} loading={grant.isPending && grant.variables === "grant_plan"} onClick={() => grant.mutate("grant_plan")}>Grant plan</Button>
+                <Button size="sm" variant="outline" disabled={!workspaceId.trim() || reason.trim().length < 8 || grant.isPending} loading={grant.isPending && grant.variables === "revoke_to_explorer"} onClick={() => grant.mutate("revoke_to_explorer")}>Revoke to Explorer</Button>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       )}
     </SectionShell>

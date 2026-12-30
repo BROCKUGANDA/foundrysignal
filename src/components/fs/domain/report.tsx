@@ -125,7 +125,7 @@ export function ResearchReport({
     [report.citations],
   );
 
-  const invalid = report.validationStatus === "INVALID";
+  const invalid = report.validationStatus === "INVALID" || report.validationStatus === "VALIDATION_FAILED";
   const partial = report.validationStatus === "PARTIAL";
   const shown = collapseAfter && !expanded ? report.sections.slice(0, collapseAfter) : report.sections;
   const hiddenCount = report.sections.length - shown.length;

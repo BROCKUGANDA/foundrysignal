@@ -14,14 +14,15 @@ function toSnapshot(report: {
   citationsJson: string;
 }): ReportSnapshot {
   const sections = safeJsonParse<Array<{ id: string; heading: string; body: string }>>(report.sectionsJson, []);
-  const citations = safeJsonParse<Record<string, unknown>>(report.citationsJson, {});
+  const citations = safeJsonParse<Record<string, { evidenceId?: unknown }>>(report.citationsJson, {});
+  const citationIds = [...new Set(Object.values(citations).map((c) => String(c?.evidenceId ?? "")).filter(Boolean))].sort();
   return {
     id: report.id,
     createdAt: report.createdAt.toISOString(),
     title: report.title,
     validationStatus: report.validationStatus,
     sections: sections.map((s) => ({ id: s.id, heading: s.heading, body: s.body })),
-    citationIds: Object.keys(citations),
+    citationIds,
   };
 }
 

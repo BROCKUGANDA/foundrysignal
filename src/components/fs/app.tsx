@@ -37,6 +37,10 @@ const WatchlistsView = dynamic(
   () => import("@/components/fs/watchlists-view").then((m) => ({ default: m.WatchlistsView })),
   { loading: () => <LoadingState rows={3} label="Loading watchlists" /> },
 );
+const NotificationsView = dynamic(
+  () => import("@/components/fs/notifications-view").then((m) => ({ default: m.NotificationsView })),
+  { loading: () => <LoadingState rows={3} label="Loading notifications" /> },
+);
 const MarketsView = dynamic(
   () => import("@/components/fs/markets-view").then((m) => ({ default: m.MarketsView })),
   { loading: () => <LoadingState rows={3} label="Loading markets" /> },
@@ -252,6 +256,7 @@ function FoundrySignalRouter() {
         />
       ) : null}
       {match.section === "watchlists" ? <WatchlistsView account={activeAccount} /> : null}
+      {match.section === "notifications" ? <NotificationsView /> : null}
       {match.section === "markets" ? <MarketsView /> : null}
       {match.section === "entitlements" ? <EntitlementsView /> : null}
       {match.section === "issuer" ? <IssuerPortalView /> : null}

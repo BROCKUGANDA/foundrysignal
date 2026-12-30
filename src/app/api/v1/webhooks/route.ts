@@ -5,6 +5,7 @@ import { recordAudit } from "@/lib/domain/shared/audit";
 import { generateWebhookSecret, parseEventKinds, WEBHOOK_EVENT_KINDS } from "@/lib/domain/webhooks/service";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { assertPublicHttpUrl, ProviderError } from "@/lib/providers/framework";
+import { getEntitlements, hasPaidIntegrationAccess } from "@/lib/domain/billing/entitlements";
 import { z } from "zod";
 
 /**
@@ -49,6 +50,10 @@ export const GET = handler(async ({ requestId }) => {
 export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
+  const entitlements = await getEntitlements(ctx.workspaceId);
+  if (!hasPaidIntegrationAccess(entitlements)) {
+    throw new ApiHttpError("PAYMENT_REQUIRED", "Outbound webhooks require a plan with API/integration access.", false);
+  }
   const parsed = CreateEndpointSchema.parse(await req.json().catch(() => ({})));
   let publicUrl: URL;
   try {

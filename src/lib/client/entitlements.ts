@@ -46,3 +46,12 @@ export function hasEntitlement(entitlements: Entitlements | undefined, key: stri
   }
   return false;
 }
+
+export function hasPaidIntegrationAccess(entitlements: Entitlements | undefined): boolean {
+  if (!entitlements) return false;
+  const apiAccess = entitlements.apiAccess;
+  const apiMonthlyCalls = entitlements.apiMonthlyCalls;
+  const accessGranted = apiAccess === true || (typeof apiAccess === "number" && apiAccess > 0);
+  const calls = typeof apiMonthlyCalls === "number" ? apiMonthlyCalls : Number(apiMonthlyCalls ?? 0);
+  return accessGranted && Number.isFinite(calls) && calls > 0;
+}

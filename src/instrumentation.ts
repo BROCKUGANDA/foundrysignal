@@ -26,6 +26,8 @@ export async function register() {
     await webhooks.ensureWebhookDeliveryScheduled();
     const retention = await import("@/lib/jobs/retention");
     await retention.ensureRetentionScheduled();
+    const handlers = await import("@/lib/jobs/handlers");
+    await handlers.ensureAlertSweepScheduled();
   } catch (err) {
     console.error(JSON.stringify({ level: "error", component: "instrumentation", message: `Billing lifecycle scheduling deferred: ${String(err)}` }));
   }

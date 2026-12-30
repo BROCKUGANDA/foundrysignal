@@ -12,6 +12,7 @@ import { ApiHttpError } from "@/lib/contracts/http";
 import { isRecord } from "@/lib/contracts/guards";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { enqueue } from "@/lib/jobs/queue";
+import type { AuthContext } from "@/lib/auth/context";
 import { withWorkspaceLock } from "./quota";
 import { ensurePlans, PAID_PLAN_CODES } from "./plans";
 import {
@@ -133,6 +134,12 @@ function parseDate(value: unknown): Date | null {
   if (typeof value !== "string" || value.trim() === "") return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function addMonths(date: Date, months: number): Date {
+  const next = new Date(date);
+  next.setMonth(next.getMonth() + months);
+  return next;
 }
 
 export function usdMicrosToPaystackAmount(micros: number): number {
@@ -1889,6 +1896,212 @@ export async function getWorkspaceSubscription(workspaceId: string) {
     currentPeriodEnd: sub.currentPeriodEnd?.toISOString() ?? null,
     plan: plan ? { code: plan.code, name: plan.name } : null,
   };
+}
+
+export async function getBillingHistory(workspaceId: string, limit = 30) {
+  const [payments, checkouts] = await Promise.all([
+    listWorkspacePayments(workspaceId, limit),
+    db.billingCheckout.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "desc" },
+      take: Math.min(Math.max(limit, 1), 20),
+    }),
+  ]);
+  return {
+    payments,
+    checkouts: checkouts.map((c) => ({
+      id: c.id,
+      reference: c.reference,
+      planCode: c.planCode,
+      amountSubunit: c.amountSubunit,
+      amountDisplay: (c.amountSubunit / 100).toFixed(2),
+      currency: c.currency,
+      status: c.status,
+      provider: c.provider,
+      providerRef: c.providerRef,
+      failureReason: c.failureReason,
+      paidAt: c.paidAt?.toISOString() ?? null,
+      createdAt: c.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function cancelSubscriptionAtPeriodEnd(ctx: AuthContext): Promise<{
+  status: string;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  note: string;
+}> {
+  return withWorkspaceLock(ctx.workspaceId, async (tx) => {
+    const sub = await tx.subscription.findFirst({
+      where: { workspaceId: ctx.workspaceId, provider: BILLING_PROVIDER, status: { in: ["ACTIVE", "TRIALING"] } },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!sub) {
+      throw new ApiHttpError("CONFLICT", "No active Paystack subscription to cancel.", false);
+    }
+    if (sub.cancelAtPeriodEnd) {
+      return {
+        status: sub.status,
+        currentPeriodEnd: sub.currentPeriodEnd?.toISOString() ?? null,
+        cancelAtPeriodEnd: true,
+        note: "Subscription is already scheduled to cancel at period end.",
+      };
+    }
+    await tx.subscription.update({
+      where: { id: sub.id },
+      data: { cancelAtPeriodEnd: true },
+    });
+    const hasRemoteRef = !!sub.providerRef && !sub.providerRef.startsWith("checkout:");
+    if (hasRemoteRef) {
+      await queueSubscriptionDisable({ id: sub.id, workspaceId: sub.workspaceId, provider: sub.provider, providerRef: sub.providerRef }, "user-cancel");
+    }
+    await recordAudit({
+      actorId: ctx.userId,
+      workspaceId: ctx.workspaceId,
+      action: "BILLING_SUBSCRIPTION_CANCEL_REQUESTED",
+      targetType: "SUBSCRIPTION",
+      targetId: sub.id,
+      summary: "Subscription scheduled to cancel at period end",
+      metadata: { provider: sub.provider, providerRef: sub.providerRef ?? null, hasRemoteRef },
+    });
+    return {
+      status: sub.status,
+      currentPeriodEnd: sub.currentPeriodEnd?.toISOString() ?? null,
+      cancelAtPeriodEnd: true,
+      note: hasRemoteRef
+        ? "Subscription will remain active until the current period ends, then stop renewing."
+        : "Subscription marked to cancel at period end.",
+    };
+  });
+}
+
+export async function resumeSubscription(ctx: AuthContext): Promise<{
+  status: string;
+  cancelAtPeriodEnd: boolean;
+  note: string;
+}> {
+  return withWorkspaceLock(ctx.workspaceId, async (tx) => {
+    const sub = await tx.subscription.findFirst({
+      where: { workspaceId: ctx.workspaceId, provider: BILLING_PROVIDER, status: { in: ["ACTIVE", "TRIALING"] }, cancelAtPeriodEnd: true },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!sub) {
+      throw new ApiHttpError("CONFLICT", "Subscription is not scheduled to cancel.", false);
+    }
+    if (sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() < Date.now()) {
+      throw new ApiHttpError("CONFLICT", "The subscription period has already ended. Start a new checkout to resubscribe.", false);
+    }
+    const hasRemoteRef = !!sub.providerRef && !sub.providerRef.startsWith("checkout:");
+    if (hasRemoteRef) {
+      throw new ApiHttpError("CONFLICT", "This subscription was already disabled with Paystack. Start a new checkout to resubscribe.", false, { reason: "PROVIDER_DISABLED" });
+    }
+    await tx.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: false } });
+    await recordAudit({
+      actorId: ctx.userId,
+      workspaceId: ctx.workspaceId,
+      action: "BILLING_SUBSCRIPTION_RESUME_REQUESTED",
+      targetType: "SUBSCRIPTION",
+      targetId: sub.id,
+      summary: "Subscription cancellation was reversed before period end",
+      metadata: { provider: sub.provider, providerRef: sub.providerRef ?? null },
+    });
+    return { status: sub.status, cancelAtPeriodEnd: false, note: "Subscription will continue renewing." };
+  });
+}
+
+export async function adminGrantWorkspacePlan(input: {
+  actorId: string;
+  workspaceId: string;
+  planCode: string;
+  months?: number | null;
+  reason: string;
+}): Promise<{ ok: true; planCode: string; workspaceId: string }> {
+  await ensurePlans();
+  const plan = await db.plan.findUnique({ where: { code: input.planCode } });
+  if (!plan || !plan.active) {
+    throw new ApiHttpError("VALIDATION_FAILED", "Unknown or inactive plan code.", false);
+  }
+  if (plan.code === "EXPLORER") {
+    await adminRevokeWorkspacePlan({ actorId: input.actorId, workspaceId: input.workspaceId, reason: input.reason });
+    return { ok: true, planCode: plan.code, workspaceId: input.workspaceId };
+  }
+
+  const months = input.months == null ? null : Math.min(Math.max(Math.trunc(input.months), 1), 120);
+  const now = new Date();
+  const currentPeriodEnd = months ? addMonths(now, months) : null;
+  const providerRef = `manual:${input.workspaceId}:${now.getTime()}`;
+
+  await withWorkspaceLock(input.workspaceId, async (tx) => {
+    const active = await tx.subscription.findMany({
+      where: { workspaceId: input.workspaceId, status: { in: ["ACTIVE", "TRIALING", "PAST_DUE"] } },
+      select: { id: true, provider: true, providerRef: true },
+    });
+    for (const sub of active) {
+      await tx.subscription.update({
+        where: { id: sub.id },
+        data: { status: "CANCELED", cancelAtPeriodEnd: false },
+      });
+      if (sub.provider === BILLING_PROVIDER) {
+        await queueSubscriptionDisable({ id: sub.id, workspaceId: input.workspaceId, provider: sub.provider, providerRef: sub.providerRef }, "admin-grant");
+      }
+    }
+    await tx.subscription.create({
+      data: {
+        workspaceId: input.workspaceId,
+        planId: plan.id,
+        status: "ACTIVE",
+        provider: "manual",
+        providerRef,
+        currentPeriodEnd,
+        cancelAtPeriodEnd: false,
+      },
+    });
+  });
+
+  await recordAudit({
+    actorId: input.actorId,
+    workspaceId: input.workspaceId,
+    action: "BILLING_ADMIN_PLAN_GRANTED",
+    targetType: "WORKSPACE",
+    targetId: input.workspaceId,
+    summary: `Admin granted ${plan.code} plan${months ? ` for ${months} month(s)` : ""}`,
+    metadata: { planCode: plan.code, months, reason: input.reason },
+  });
+
+  return { ok: true, planCode: plan.code, workspaceId: input.workspaceId };
+}
+
+export async function adminRevokeWorkspacePlan(input: {
+  actorId: string;
+  workspaceId: string;
+  reason: string;
+}): Promise<{ ok: true; workspaceId: string }> {
+  await withWorkspaceLock(input.workspaceId, async (tx) => {
+    const active = await tx.subscription.findMany({
+      where: { workspaceId: input.workspaceId, status: { in: ["ACTIVE", "TRIALING", "PAST_DUE"] } },
+      select: { id: true, provider: true, providerRef: true },
+    });
+    for (const sub of active) {
+      await tx.subscription.update({
+        where: { id: sub.id },
+        data: { status: "CANCELED", cancelAtPeriodEnd: false },
+      });
+      if (sub.provider === BILLING_PROVIDER) {
+        await queueSubscriptionDisable({ id: sub.id, workspaceId: input.workspaceId, provider: sub.provider, providerRef: sub.providerRef }, "admin-revoke");
+      }
+    }
+  });
+  await recordAudit({
+    actorId: input.actorId,
+    workspaceId: input.workspaceId,
+    action: "BILLING_ADMIN_PLAN_REVOKED",
+    targetType: "WORKSPACE",
+    targetId: input.workspaceId,
+    summary: "Admin revoked paid plan (Explorer fallback applies)",
+    metadata: { reason: input.reason },
+  });
+  return { ok: true, workspaceId: input.workspaceId };
 }
 
 export async function getAdminBillingSummary() {

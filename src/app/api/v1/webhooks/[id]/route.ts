@@ -2,6 +2,7 @@ import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/domain/shared/audit";
+import { getEntitlements, hasPaidIntegrationAccess } from "@/lib/domain/billing/entitlements";
 
 /**
  * One webhook endpoint: DELETE disables it (?purge=true removes the row and its
@@ -11,6 +12,10 @@ import { recordAudit } from "@/lib/domain/shared/audit";
 export const DELETE = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
+  const entitlements = await getEntitlements(ctx.workspaceId);
+  if (!hasPaidIntegrationAccess(entitlements)) {
+    throw new ApiHttpError("PAYMENT_REQUIRED", "Outbound webhooks require a plan with API/integration access.", false);
+  }
   const id = req.nextUrl.pathname.split("/")[4]; // /api/v1/webhooks/{id}
   const endpoint = id ? await db.webhookEndpoint.findUnique({ where: { id } }) : null;
   if (!endpoint || endpoint.workspaceId !== ctx.workspaceId) {

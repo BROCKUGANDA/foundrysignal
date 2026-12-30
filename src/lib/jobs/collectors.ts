@@ -11,6 +11,7 @@ import { classifyTokenAsset } from "@/lib/solana/asset-class";
 import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { recordEvidence, getOrCreateCanonicalClaim } from "@/lib/domain/evidence/engine";
 import { ProviderError } from "@/lib/providers/framework";
+import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 
 const github = new GithubAdapter();
 const solana = new SolanaAdapter();
@@ -236,28 +237,48 @@ registerJob("collect_github_repo", async (ctx) => {
   // Releases
   try {
     const releases = await github.getReleases(owner, repo);
+    const venture = await db.venture.findUnique({ where: { id: ventureId }, select: { workspaceId: true } });
     for (const rel of releases) {
-      await db.releaseObservation.upsert({
+      const existing = await db.releaseObservation.findUnique({
         where: { repositoryId_providerId: { repositoryId: repository.id, providerId: rel.providerId } },
-        create: {
-          repositoryId: repository.id,
-          providerId: rel.providerId,
-          tagName: rel.tagName,
-          name: rel.name,
-          publishedAt: rel.publishedAt,
-          prerelease: rel.prerelease,
-          url: rel.url,
-          collectedAt: repoRes.collectedAt,
-        },
-        update: { collectedAt: repoRes.collectedAt },
+        select: { id: true },
       });
+      let releaseObservationId = existing?.id ?? null;
+      if (existing) {
+        await db.releaseObservation.update({
+          where: { id: existing.id },
+          data: { collectedAt: repoRes.collectedAt },
+        });
+      } else {
+        const created = await db.releaseObservation.create({
+          data: {
+            repositoryId: repository.id,
+            providerId: rel.providerId,
+            tagName: rel.tagName,
+            name: rel.name,
+            publishedAt: rel.publishedAt,
+            prerelease: rel.prerelease,
+            url: rel.url,
+            collectedAt: repoRes.collectedAt,
+          },
+        });
+        releaseObservationId = created.id;
+        if (venture?.workspaceId) {
+          void emitWebhookEvent(
+            venture.workspaceId,
+            "repository.release",
+            { ventureId, repositoryId: repository.id, tagName: rel.tagName, releaseId: created.id, url: rel.url },
+            `repository.release:${created.id}`
+          ).catch(() => undefined);
+        }
+      }
       if (rel.publishedAt) {
         // Proof-of-build timeline: attach to existing founder records only.
         // Founders are never auto-created from repository data (attribution rule).
         const linkedFounder = await db.founder.findFirst({
           where: { ventureLinks: { some: { ventureId } } },
         });
-        if (linkedFounder) {
+        if (linkedFounder && releaseObservationId) {
           await db.founderPassportEvent.create({
             data: {
               founderId: linkedFounder.id,

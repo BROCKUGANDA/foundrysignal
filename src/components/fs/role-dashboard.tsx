@@ -1,5 +1,6 @@
 "use client";
 
+import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, ErrorState, LoadingState } from "@/components/fs";
 import { api, type AccountState } from "@/lib/client/api";
@@ -9,6 +10,7 @@ import { useApp } from "@/lib/client/store";
 
 type Watchlist = { id: string; name: string; items: Array<{ ventureId: string; name: string; slug: string }> };
 type Run = { id: string; question: string; status: string; venture: { name: string; slug: string }; report: { title: string; validationStatus: string } | null };
+type AlertEvent = { id: string; kind: string; summary: string; createdAt: string; read: boolean; venture: { name: string; slug: string } };
 
 export function RoleDashboard({ account }: { account: AccountState }) {
   const navigate = useApp((s) => s.navigate);
@@ -22,6 +24,22 @@ export function RoleDashboard({ account }: { account: AccountState }) {
     queryKey: ["research-runs", "dashboard", account.activeWorkspaceId],
     queryFn: () => api.get<Run[]>("/api/v1/research/runs"),
   });
+  const events = useQuery({
+    queryKey: ["alert-events"],
+    queryFn: () => api.get<AlertEvent[]>("/api/v1/alerts/events"),
+  });
+  const [dismissed, setDismissed] = React.useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return window.localStorage.getItem(`fs_onboarding_dismissed:${account.userId}`) === "1";
+  });
+
+  const checklist = [
+    { id: "watchlist", label: "Create a watchlist", done: (lists.data?.length ?? 0) > 0, action: () => navigate("watchlists") },
+    { id: "research", label: "Run a research report", done: (runs.data?.length ?? 0) > 0, action: () => navigate("research") },
+    { id: "discover", label: "Explore venture dossiers", done: (lists.data?.some((l) => l.items.length > 0) ?? false) || (runs.data?.length ?? 0) > 0, action: () => navigate("discover") },
+    { id: "billing", label: "Review plan and entitlements", done: false, action: () => navigate("entitlements") },
+  ];
+  const doneCount = checklist.filter((s) => s.done).length;
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
@@ -31,6 +49,29 @@ export function RoleDashboard({ account }: { account: AccountState }) {
         <p className="max-w-3xl text-ink-muted">{workspace.description}</p>
         <p className="text-sm text-ink-muted">Your profile personalizes this page; permissions come from workspace membership. Plan limits and server checks still apply.</p>
       </header>
+
+      {!dismissed && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Getting started</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-ink-muted">{doneCount}/{checklist.length} steps complete. Use this workspace to move from discovery to evidence-backed research.</p>
+            <ul className="space-y-2">
+              {checklist.map((step) => (
+                <li key={step.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className={step.done ? "text-[var(--fs-success-fg)]" : "text-ink-faint"} aria-hidden="true">{step.done ? "✓" : "○"}</span>
+                    <span className={step.done ? "text-ink-muted line-through" : "text-ink"}>{step.label}</span>
+                  </div>
+                  {!step.done && <Button variant="secondary" size="sm" onClick={step.action}>Open</Button>}
+                </li>
+              ))}
+            </ul>
+            <Button variant="ghost" size="sm" onClick={() => { window.localStorage.setItem(`fs_onboarding_dismissed:${account.userId}`, "1"); setDismissed(true); }}>Dismiss</Button>
+          </CardContent>
+        </Card>
+      )}
 
       <nav aria-label="Workspace priorities" className="flex flex-wrap gap-2">
         {workspace.priorities.map((section) => (
@@ -82,6 +123,30 @@ export function RoleDashboard({ account }: { account: AccountState }) {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader><CardTitle>Recent activity</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {events.isPending ? <LoadingState rows={2} label="Loading activity" /> : events.isError ? (
+            <ErrorState title="Activity unavailable" message="Recent activity could not be loaded." onRetry={() => events.refetch()} />
+          ) : (events.data?.length ?? 0) === 0 ? (
+            <p className="text-ink-muted">No recent alert activity yet. Add ventures to watchlists to start monitoring.</p>
+          ) : (
+            <ul className="space-y-2">
+              {events.data.slice(0, 6).map((e) => (
+                <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <button className="text-left text-ink hover:text-[var(--fs-accent-fg)]" onClick={() => navigate("dossier", { slug: e.venture.slug })}>
+                    <span className="font-medium">{e.venture.name}</span>
+                    <span className="text-ink-muted"> — {e.summary}</span>
+                  </button>
+                  <span className="fs-data text-2xs text-ink-faint">{new Date(e.createdAt).toLocaleDateString()}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <Button variant="secondary" onClick={() => navigate("notifications")}>Open notifications</Button>
+        </CardContent>
+      </Card>
 
       <section aria-label="Authorized workspace actions" className="flex flex-wrap gap-3">
         {workspace.canEditWorkspace && <Button variant="secondary" onClick={() => navigate("watchlists")}>Manage watchlists and alerts</Button>}

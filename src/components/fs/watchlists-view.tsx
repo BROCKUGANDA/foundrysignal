@@ -126,7 +126,7 @@ export function WatchlistsView({ account }: { account: AccountState }) {
   const thresholdValue = Number(marketThreshold);
   const thresholdValid =
     alertKind !== "MARKET_MOVE" ||
-    (Number.isFinite(thresholdValue) && thresholdValue >= 0.1 && thresholdValue <= 10000);
+    (Number.isFinite(thresholdValue) && thresholdValue >= 0.1 && thresholdValue <= 1000);
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
@@ -260,7 +260,7 @@ export function WatchlistsView({ account }: { account: AccountState }) {
                   size="sm"
                   type="number"
                   min={0.1}
-                  max={10000}
+                  max={1000}
                   step={0.1}
                   value={marketThreshold}
                   onChange={(e) => setMarketThreshold(e.target.value)}
@@ -279,7 +279,7 @@ export function WatchlistsView({ account }: { account: AccountState }) {
                 !alertVenture
                   ? "Select a venture first"
                   : !thresholdValid
-                    ? "Threshold must be between 0.1 and 10000"
+                    ? "Threshold must be between 0.1 and 1000"
                     : undefined
               }
             >

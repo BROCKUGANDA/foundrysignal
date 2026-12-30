@@ -66,6 +66,11 @@ export function isEntitled(entitlements: Entitlements, key: string): boolean {
   return entitlementGranted(entitlements[key]);
 }
 
+/** API/integration access (developer keys + outbound webhooks). */
+export function hasPaidIntegrationAccess(entitlements: Entitlements): boolean {
+  return planLimit(entitlements, "apiAccess") > 0 && planLimit(entitlements, "apiMonthlyCalls") > 0;
+}
+
 /** Dossier visibility capability: only an explicit FULL grants private dossiers. */
 export function dossierAccessLevel(entitlements: Entitlements): "PUBLIC" | "FULL" {
   return entitlements.dossierAccess === "FULL" ? "FULL" : "PUBLIC";

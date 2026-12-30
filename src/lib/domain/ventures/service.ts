@@ -447,11 +447,13 @@ export interface ListVenturesParams {
   limit?: number;
 }
 
-export async function listVentures(params: ListVenturesParams) {
+export async function listVentures(params: ListVenturesParams, viewer?: { workspaceId: string } | null) {
   const limit = Math.min(Math.max(params.limit ?? 24, 1), 60);
   const offset = params.cursor ?? 0;
 
-  const where: Record<string, unknown> = { visibility: "PUBLIC" };
+  const where: Record<string, unknown> = viewer?.workspaceId
+    ? { OR: [{ visibility: "PUBLIC" }, { visibility: "WORKSPACE", workspaceId: viewer.workspaceId }] }
+    : { visibility: "PUBLIC" };
   if (params.category && params.category !== "ALL") where.category = params.category;
   if (params.status && params.status !== "ALL") where.status = params.status;
   if (params.ecosystem && params.ecosystem !== "ALL") where.ecosystem = params.ecosystem;

@@ -206,14 +206,15 @@ function BillingSection({
         ? searchParams.get("reference")
         : null;
   const billing = useQuery({ queryKey: ["billing", "status"], queryFn: () => api.get<BillingStatus>("/api/v1/billing/status") });
-  const payments = useQuery({
-    queryKey: ["billing", "payments"],
-    queryFn: () => api.get<{ payments: BillingPaymentRow[] }>("/api/v1/billing/payments"),
-    enabled: canPurchase && !!billing.data,
+  const history = useQuery({
+    queryKey: ["billing", "history"],
+    queryFn: () => api.get<{ payments: BillingPaymentRow[]; checkouts: Array<{ id: string; reference: string; planCode: string; amountDisplay: string; currency: string; status: string; failureReason: string | null; createdAt: string }> }>("/api/v1/billing/history"),
+    enabled: !!billing.data,
   });
   const [verification, setVerification] = React.useState<VerificationResult | null>(null);
   const [pollAttempts, setPollAttempts] = React.useState(0);
   const [pollingStopped, setPollingStopped] = React.useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false);
   const autoCheckout = React.useRef<string | null>(null);
   const autoVerify = React.useRef<string | null>(null);
 
@@ -233,6 +234,7 @@ function BillingSection({
       void qc.invalidateQueries({ queryKey: ["billing"] });
       void qc.invalidateQueries({ queryKey: ["entitlements"] });
       void qc.invalidateQueries({ queryKey: ["account"] });
+      void qc.invalidateQueries({ queryKey: ["billing", "history"] });
       if (data.status === "SUCCEEDED") toast.success("Payment confirmed — subscription active");
       else if (data.status === "FAILED" || data.status === "ABANDONED") toast.error(data.note);
     },
@@ -243,6 +245,18 @@ function BillingSection({
     mutationFn: () => api.post<{ url: string }>("/api/v1/billing/manage", {}),
     onSuccess: (data) => window.location.assign(data.url),
     onError: (e) => toast.apiError("Billing management not opened", e),
+  });
+
+  const subscriptionAction = useMutation({
+    mutationFn: (action: "cancel" | "resume") => api.post<{ action: string; note: string }>("/api/v1/billing/subscription", { action }),
+    onSuccess: (data) => {
+      setCancelDialogOpen(false);
+      void qc.invalidateQueries({ queryKey: ["billing"] });
+      void qc.invalidateQueries({ queryKey: ["entitlements"] });
+      void qc.invalidateQueries({ queryKey: ["billing", "history"] });
+      toast.success(data.note);
+    },
+    onError: (e) => toast.apiError("Subscription not updated", e),
   });
 
   // Deep link from /pricing (?checkout=<planCode>): workspace ADMINs go straight
@@ -398,30 +412,68 @@ function BillingSection({
 
           <Card>
             <CardContent className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="fs-label">Current plan</div>
-                  <div className="mt-0.5 text-sm font-medium text-ink">
-                    {billing.data.workspace.plan.name}
-                    {billing.data.workspace.plan.monthlyPriceMicros > 0
-                      ? ` · ${priceDisplay(billing.data.workspace.plan.monthlyPriceMicros)} ${billing.data.workspace.currency}/mo`
-                      : billing.data.workspace.plan.enterprise ? " · Custom" : " · Free"}
-                  </div>
-                  {billing.data.workspace.subscription?.currentPeriodEnd && (
-                    <div className="fs-data mt-1 text-2xs text-ink-faint">
-                      Current period ends {new Date(billing.data.workspace.subscription.currentPeriodEnd).toLocaleDateString()}
-                      {billing.data.workspace.subscription.cancelAtPeriodEnd ? " · cancels at period end" : ""}
+              {(() => {
+                const sub = billing.data.workspace.subscription;
+                const latestFailed = history.data?.payments.find((p) => p.status === "FAILED");
+                const pastDue = sub?.status === "PAST_DUE";
+                const canCancel = canPurchase && sub?.provider === "paystack" && ["ACTIVE", "TRIALING"].includes(sub.status) && !sub.cancelAtPeriodEnd;
+                const canResume = canPurchase && sub?.provider === "paystack" && ["ACTIVE", "TRIALING"].includes(sub.status) && sub.cancelAtPeriodEnd;
+                const periodEnded = !!sub?.currentPeriodEnd && new Date(sub.currentPeriodEnd).getTime() < Date.now();
+                return (
+                  <>
+                    {(pastDue || latestFailed) && (
+                      <div className="rounded-md border border-[var(--fs-warning-border)] bg-[var(--fs-warning-bg)] px-3 py-2 text-2xs leading-relaxed text-[var(--fs-warning-fg)]">
+                        {pastDue ? "Payment is past due. Update your payment method or verify the latest charge to keep access." : `Latest payment failed${latestFailed?.reference ? ` (${latestFailed.reference})` : ""}.`}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="fs-label">Current plan</div>
+                        <div className="mt-0.5 text-sm font-medium text-ink">
+                          {billing.data.workspace.plan.name}
+                          {billing.data.workspace.plan.monthlyPriceMicros > 0
+                            ? ` · ${priceDisplay(billing.data.workspace.plan.monthlyPriceMicros)} ${billing.data.workspace.currency}/mo`
+                            : billing.data.workspace.plan.enterprise ? " · Custom" : " · Free"}
+                        </div>
+                        {sub?.currentPeriodEnd && (
+                          <div className="fs-data mt-1 text-2xs text-ink-faint">
+                            Current period ends {new Date(sub.currentPeriodEnd).toLocaleDateString()}
+                            {sub.cancelAtPeriodEnd ? " · cancels at period end" : ""}
+                          </div>
+                        )}
+                        {sub?.status && <div className="fs-data mt-1 text-2xs text-ink-faint">Status: {sub.status}</div>}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {canPurchase && sub?.provider === "paystack" && ["ACTIVE", "PAST_DUE"].includes(sub.status) && (
+                          <Button size="sm" variant="outline" loading={manage.isPending} loadingLabel="Opening" onClick={() => manage.mutate()}>
+                            Manage subscription
+                          </Button>
+                        )}
+                        {canResume && (
+                          <Button size="sm" variant="outline" loading={subscriptionAction.isPending && subscriptionAction.variables === "resume"} disabled={periodEnded} onClick={() => subscriptionAction.mutate("resume")}>
+                            Resume subscription
+                          </Button>
+                        )}
+                        {canCancel && (
+                          <Button size="sm" variant="outline" onClick={() => setCancelDialogOpen(true)}>
+                            Cancel at period end
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
-                {canPurchase &&
-                  billing.data.workspace.subscription?.provider === "paystack" &&
-                  ["ACTIVE", "PAST_DUE"].includes(billing.data.workspace.subscription.status) && (
-                    <Button size="sm" variant="outline" loading={manage.isPending} loadingLabel="Opening" onClick={() => manage.mutate()}>
-                      Manage subscription
-                    </Button>
-                  )}
-              </div>
+                    <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+                      <DialogContent title="Cancel at period end?" description={`Your plan stays active until ${sub?.currentPeriodEnd ? new Date(sub.currentPeriodEnd).toLocaleDateString() : "the current period ends"}. You can resubscribe later.`}>
+                        <DialogFooter>
+                          <Button size="sm" variant="ghost" onClick={() => setCancelDialogOpen(false)}>Keep plan</Button>
+                          <Button size="sm" variant="destructive" loading={subscriptionAction.isPending && subscriptionAction.variables === "cancel"} onClick={() => subscriptionAction.mutate("cancel")}>
+                            Cancel at period end
+                          </Button>
+                        </DialogFooter>
+                      </DialogContent>
+                    </Dialog>
+                  </>
+                );
+              })()}
 
               <div className="grid gap-2 sm:grid-cols-2">
                 {Object.values(billing.data.workspace.usage).map((metric) => (
@@ -516,26 +568,50 @@ function BillingSection({
             </div>
           )}
 
-          {canPurchase && payments.data && payments.data.payments.length > 0 && (
+          {canPurchase && history.data && (history.data.payments.length > 0 || history.data.checkouts.length > 0) && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Payment history</CardTitle>
+                <CardTitle className="text-sm">Billing history</CardTitle>
               </CardHeader>
-              <CardContent>
-                <ul className="flex flex-col divide-y divide-[var(--fs-border)]">
-                  {payments.data.payments.map((p) => (
-                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-2xs">
-                      <div className="min-w-0">
-                        <div className="text-ink">{p.planCode} · {p.amountDisplay} {p.currency}</div>
-                        <div className="fs-data text-ink-faint">{p.reference} · {p.provider}{p.channel ? ` · ${p.channel}` : ""}</div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Badge tone={p.status === "SUCCEEDED" ? "success" : p.status === "REFUNDED" || p.status === "PARTIALLY_REFUNDED" ? "warning" : "danger"}>{p.status}</Badge>
-                        <span className="fs-data text-ink-faint">{p.paidAt ? new Date(p.paidAt).toLocaleDateString() : "—"}</span>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+              <CardContent className="flex flex-col gap-4">
+                {history.data.payments.length > 0 && (
+                  <div>
+                    <div className="fs-label mb-2">Payments</div>
+                    <ul className="flex flex-col divide-y divide-[var(--fs-border)]">
+                      {history.data.payments.map((p) => (
+                        <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-2xs">
+                          <div className="min-w-0">
+                            <div className="text-ink">{p.planCode} · {p.amountDisplay} {p.currency}</div>
+                            <div className="fs-data text-ink-faint">{p.reference} · {p.provider}{p.channel ? ` · ${p.channel}` : ""}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge tone={p.status === "SUCCEEDED" ? "success" : p.status === "REFUNDED" || p.status === "PARTIALLY_REFUNDED" ? "warning" : p.status === "FAILED" ? "danger" : "neutral"}>{p.status}</Badge>
+                            <span className="fs-data text-ink-faint">{p.paidAt ? new Date(p.paidAt).toLocaleDateString() : "—"}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {history.data.checkouts.length > 0 && (
+                  <div>
+                    <div className="fs-label mb-2">Checkout attempts</div>
+                    <ul className="flex flex-col divide-y divide-[var(--fs-border)]">
+                      {history.data.checkouts.map((c) => (
+                        <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-2xs">
+                          <div className="min-w-0">
+                            <div className="text-ink">{c.planCode} · {c.amountDisplay} {c.currency}</div>
+                            <div className="fs-data text-ink-faint">{c.reference}{c.failureReason ? ` · ${c.failureReason}` : ""}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge tone={c.status === "SUCCEEDED" ? "success" : c.status === "PENDING" ? "warning" : "neutral"}>{c.status}</Badge>
+                            <span className="fs-data text-ink-faint">{new Date(c.createdAt).toLocaleDateString()}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}
@@ -1444,6 +1520,20 @@ export function SettingsView({
       ) : null}
 
       <DeveloperSettings canManage={canPurchase} />
+
+      <SectionShell title="Legal & support" glyph="attestation" id="fs-legal">
+        <Card>
+          <CardContent className="flex flex-col gap-2">
+            <p className="text-xs leading-relaxed text-ink-muted">Product terms, privacy, security, and contact information.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => navigate("legal-terms")}>Terms</Button>
+              <Button size="sm" variant="outline" onClick={() => navigate("privacy")}>Privacy</Button>
+              <Button size="sm" variant="outline" onClick={() => navigate("security")}>Security</Button>
+              <Button size="sm" variant="outline" onClick={() => navigate("contact")}>Contact</Button>
+            </div>
+          </CardContent>
+        </Card>
+      </SectionShell>
 
       <SectionShell title="Danger zone" glyph="risk" id="fs-danger">
         <Card className="border-[var(--fs-danger-border)]">

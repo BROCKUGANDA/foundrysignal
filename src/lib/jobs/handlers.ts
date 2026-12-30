@@ -1,9 +1,10 @@
-import { registerJob } from "@/lib/jobs/queue";
+import { enqueue, registerJob } from "@/lib/jobs/queue";
 import { executeResearchRun } from "@/lib/domain/research/engine";
 import { collectChainAsset } from "@/lib/domain/chain-assets/collector";
 import { db } from "@/lib/db";
 import { getEntitlements, isEntitled } from "@/lib/domain/billing/entitlements";
 import { safeJsonParse } from "@/lib/contracts/guards";
+import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 
 // Research generation worker — user-triggered, bounded retries (2), long timeout.
 registerJob("research_run", async (ctx) => {
@@ -25,10 +26,10 @@ registerJob("collect_chain_asset", async (ctx) => {
   });
 });
 
-// Alert evaluation worker — event-driven over recent deltas.
-registerJob("evaluate_alerts", async (ctx) => {
-  const { ventureId } = ctx.payload as { ventureId: string };
-  ctx.log("evaluating alerts", { ventureId });
+async function evaluateAlertsForVenture(
+  ventureId: string,
+  log: (msg: string, data?: Record<string, unknown>) => void
+): Promise<void> {
   const alerts = await db.alert.findMany({ where: { ventureId, active: true } });
   const since = new Date(Date.now() - 24 * 3600 * 1000);
   const entitlementCache = new Map<string, boolean>();
@@ -97,18 +98,61 @@ registerJob("evaluate_alerts", async (ctx) => {
           select: { id: true },
         });
         if (!duplicate) {
-          await db.alertEvent.create({
+          const created = await db.alertEvent.create({
             data: { alertId: alert.id, summary, payloadJson: null },
           });
+          void emitWebhookEvent(
+            alert.workspaceId,
+            "alert.triggered",
+            { alertId: alert.id, ventureId, kind: alert.kind, summary, eventId: created.id },
+            `alert.triggered:${created.id}`
+          ).catch(() => undefined);
         }
       }
       await db.alert.update({ where: { id: alert.id }, data: { lastEvaluatedAt: new Date() } });
     } catch (err) {
-      ctx.log("alert evaluation failed", {
+      log("alert evaluation failed", {
         alertId: alert.id,
         message: err instanceof Error ? err.message : String(err),
       });
     }
   }
+}
+
+// Alert evaluation worker — event-driven over recent deltas.
+registerJob("evaluate_alerts", async (ctx) => {
+  const { ventureId } = ctx.payload as { ventureId: string };
+  ctx.log("evaluating alerts", { ventureId });
+  await evaluateAlertsForVenture(ventureId, (msg, data) => ctx.log(msg, data));
 });
 
+export async function ensureAlertSweepScheduled(): Promise<void> {
+  const bucket = new Date().toISOString().slice(0, 16); // minute bucket
+  const delayMs = 15 * 60 * 1000;
+  await enqueue({
+    kind: "alert_sweep",
+    idempotencyKey: `alert_sweep:${bucket}`,
+    payload: {},
+    delayMs,
+    timeoutMs: 5 * 60_000,
+    maxAttempts: 2,
+  }).catch(() => undefined);
+}
+
+registerJob("alert_sweep", async (ctx) => {
+  await ensureAlertSweepScheduled();
+  const ventures = await db.alert.findMany({
+    where: { active: true },
+    select: { ventureId: true },
+    distinct: ["ventureId"],
+    take: 200,
+  });
+  ctx.log("alert sweep", { ventures: ventures.length });
+  for (const row of ventures) {
+    try {
+      await evaluateAlertsForVenture(row.ventureId, (msg, data) => ctx.log(msg, data));
+    } catch (err) {
+      ctx.log("alert sweep venture failed", { ventureId: row.ventureId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+});

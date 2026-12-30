@@ -418,8 +418,16 @@ async function PricingSSR() {
                   size="sm"
                   className="mt-4 w-full"
                 >
-                  <Link href={plan.enterprise ? "/contact" : plan.code === "EXPLORER" ? "/auth?mode=register" : `/settings?checkout=${plan.code}`}>
-                    {plan.enterprise ? "Contact us" : `Start with ${plan.name}`}
+                  <Link
+                    href={
+                      plan.enterprise
+                        ? "/contact?subject=Enterprise%20plan"
+                        : plan.code === "EXPLORER"
+                          ? "/auth?mode=register"
+                          : `/auth?next=${encodeURIComponent(`/settings?checkout=${plan.code}`)}`
+                    }
+                  >
+                    {plan.enterprise ? "Contact us" : plan.code === "EXPLORER" ? `Start with ${plan.name}` : `Choose ${plan.name}`}
                   </Link>
                 </Button>
               </Card>

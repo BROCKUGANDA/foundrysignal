@@ -22,6 +22,7 @@ export const GET = handler(async ({ req, requestId }) => {
         failureReason: run.failureReason,
         ventureId: run.ventureId,
         venture: run.venture,
+        createdAt: run.createdAt.toISOString(),
         startedAt: run.startedAt?.toISOString() ?? null,
         finishedAt: run.finishedAt?.toISOString() ?? null,
         report: run.report

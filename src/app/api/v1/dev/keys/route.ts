@@ -1,7 +1,7 @@
 import { handler, ok, ApiHttpError } from "@/lib/contracts/http";
 import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
-import { getEntitlements, planLimit } from "@/lib/domain/billing/entitlements";
+import { getEntitlements, hasPaidIntegrationAccess } from "@/lib/domain/billing/entitlements";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { generateApiKey } from "@/lib/api/auth";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
@@ -53,8 +53,7 @@ export const POST = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ADMIN");
   const entitlements = await getEntitlements(ctx.workspaceId);
-  const apiCalls = planLimit(entitlements, "apiMonthlyCalls");
-  if (planLimit(entitlements, "apiAccess") === 0 || apiCalls === 0) {
+  if (!hasPaidIntegrationAccess(entitlements)) {
     throw new ApiHttpError("PAYMENT_REQUIRED", "API access is not included in your plan. Upgrade to a plan with API access.", false);
   }
   const parsed = CreateKeySchema.parse(await req.json().catch(() => ({})));

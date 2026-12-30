@@ -8,6 +8,8 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Card, CardContent, Dialog, DialogContent, DialogFooter, ErrorState, Input, LoadingState, SectionShell, toast } from "@/components/fs";
 import { api } from "@/lib/client/api";
+import { useEntitlements, hasPaidIntegrationAccess } from "@/lib/client/entitlements";
+import { useApp } from "@/lib/client/store";
 
 interface ApiKeyRow {
   id: string;
@@ -47,9 +49,13 @@ const shortDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateStrin
 
 export function DeveloperSettings({ canManage }: { canManage: boolean }) {
   const qc = useQueryClient();
-  const keys = useQuery({ queryKey: ["api-keys"], queryFn: () => api.get<ApiKeyRow[]>("/api/v1/dev/keys") });
-  const usage = useQuery({ queryKey: ["api-usage"], queryFn: () => api.get<ApiUsageReport>("/api/v1/dev/usage") });
-  const hooks = useQuery({ queryKey: ["webhook-endpoints"], queryFn: () => api.get<WebhookRow[]>("/api/v1/webhooks") });
+  const navigate = useApp((s) => s.navigate);
+  const entitlements = useEntitlements();
+  const integrationAccess = entitlements.data ? hasPaidIntegrationAccess(entitlements.data.entitlements) : false;
+  const locked = entitlements.data ? !integrationAccess : false;
+  const keys = useQuery({ queryKey: ["api-keys"], queryFn: () => api.get<ApiKeyRow[]>("/api/v1/dev/keys"), enabled: integrationAccess });
+  const usage = useQuery({ queryKey: ["api-usage"], queryFn: () => api.get<ApiUsageReport>("/api/v1/dev/usage"), enabled: integrationAccess });
+  const hooks = useQuery({ queryKey: ["webhook-endpoints"], queryFn: () => api.get<WebhookRow[]>("/api/v1/webhooks"), enabled: integrationAccess });
 
   const [keyName, setKeyName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["read:ventures"]);
@@ -113,15 +119,23 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
           Programmatic access to ventures, markets, networks and validated reports. Send the key in the{" "}
           <code className="fs-data">x-api-key</code> header. Quota is set by your workspace plan and shared across keys.
         </p>
+        {locked && (
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-ink-muted">API access is not included in your current plan. Upgrade to create keys and use the research API.</p>
+              <Button size="sm" variant="outline" onClick={() => navigate("settings", { checkout: "RESEARCHER" })}>View plans</Button>
+            </CardContent>
+          </Card>
+        )}
         {usage.data && (
           <div className="rounded-md border border-[var(--fs-border)] bg-surface-2 px-3 py-2 text-2xs text-ink-muted">
             Workspace API usage: <span className="fs-data text-ink">{usage.data.totalCalls}</span> /{" "}
             <span className="fs-data text-ink">{usage.data.limit === -1 ? "Unlimited" : usage.data.limit}</span> calls in the last {usage.data.windowDays} days
           </div>
         )}
-        {keys.isLoading && <LoadingState rows={2} label="API keys loading" />}
-        {keys.isError && <ErrorState title="API keys unavailable" message={(keys.error as Error).message} onRetry={() => keys.refetch()} />}
-        {keys.data && (
+        {integrationAccess && keys.isLoading && <LoadingState rows={2} label="API keys loading" />}
+        {integrationAccess && keys.isError && <ErrorState title="API keys unavailable" message={(keys.error as Error).message} onRetry={() => keys.refetch()} />}
+        {integrationAccess && keys.data && (
           <Card>
             <CardContent className="flex flex-col gap-3">
               {keys.data.length === 0 && <p className="text-xs text-ink-muted">No API keys yet.</p>}
@@ -172,9 +186,17 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
           <code className="fs-data">x-foundrysignal-signature</code> as HMAC-SHA256 over{" "}
           <code className="fs-data">&lt;timestamp&gt;.&lt;body&gt;</code> and reject timestamps older than 5 minutes.
         </p>
-        {hooks.isLoading && <LoadingState rows={2} label="Webhooks loading" />}
-        {hooks.isError && <ErrorState title="Webhooks unavailable" message={(hooks.error as Error).message} onRetry={() => hooks.refetch()} />}
-        {hooks.data && (
+        {locked && (
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-ink-muted">Outbound webhooks require a plan with API/integration access.</p>
+              <Button size="sm" variant="outline" onClick={() => navigate("settings", { checkout: "RESEARCHER" })}>View plans</Button>
+            </CardContent>
+          </Card>
+        )}
+        {integrationAccess && hooks.isLoading && <LoadingState rows={2} label="Webhooks loading" />}
+        {integrationAccess && hooks.isError && <ErrorState title="Webhooks unavailable" message={(hooks.error as Error).message} onRetry={() => hooks.refetch()} />}
+        {integrationAccess && hooks.data && (
           <Card>
             <CardContent className="flex flex-col gap-3">
               {hooks.data.length === 0 && <p className="text-xs text-ink-muted">No webhook endpoints yet.</p>}

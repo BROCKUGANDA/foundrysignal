@@ -5,11 +5,25 @@ import { ZodError } from "zod";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 import { parseVentureQuery } from "@/lib/contracts/venture-query";
+import { resolveSession } from "@/lib/auth/session";
+import { db } from "@/lib/db";
 
 export const GET = handler(async ({ req, requestId }) => {
-  // Guest discovery: the venture list is public (spec 5B). Only PUBLIC ventures
-  // are listed; private workspace records stay behind authentication.
-  const result = await listVentures(parseVentureQuery(req.nextUrl.searchParams));
+  // Guest discovery: public ventures are visible to everyone. Authenticated
+  // members also see workspace-private ventures from their active workspace.
+  const session = await resolveSession();
+  let viewer: { workspaceId: string } | null = null;
+  if (session) {
+    const row = await db.session.findUnique({ where: { id: session.sessionId }, select: { activeWsId: true } });
+    if (row?.activeWsId) {
+      const membership = await db.membership.findUnique({
+        where: { workspaceId_userId: { workspaceId: row.activeWsId, userId: session.userId } },
+        select: { workspaceId: true },
+      });
+      if (membership) viewer = { workspaceId: membership.workspaceId };
+    }
+  }
+  const result = await listVentures(parseVentureQuery(req.nextUrl.searchParams), viewer);
   return { payload: ok(result, requestId, result.nextCursor ? String(result.nextCursor) : undefined) };
 });
 

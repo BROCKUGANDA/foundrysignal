@@ -39,6 +39,7 @@ const PLATFORM_NAV: NavEntry[] = [
   { section: "discover", label: "Discover", glyph: "venture", hint: "Venture directory" },
   { section: "research", label: "Analyst", glyph: "research", hint: "Evidence-grounded reports" },
   { section: "watchlists", label: "Watchlists", glyph: "watchlist", hint: "Tracked ventures" },
+  { section: "notifications", label: "Notifications", glyph: "watchlist", hint: "Alerts and billing notices" },
   { section: "markets", label: "Markets", glyph: "market", hint: "Token and market data" },
   { section: "entitlements", label: "Entitlements", glyph: "attestation", hint: "Plan capabilities and usage" },
   { section: "issuer", label: "Issuer", glyph: "attestation", hint: "Claim and update your project" },

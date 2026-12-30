@@ -73,8 +73,32 @@ export async function recomputeVerification(entityType: string, entityId: string
     include: { claimLinks: true },
   });
 
+  const claimIds = [...new Set(sources.flatMap((s) => s.claimLinks.map((l) => l.claimId)))];
+  const claimLinks = claimIds.length
+    ? await db.claimEvidenceLink.findMany({
+        where: { claimId: { in: claimIds } },
+        include: { evidence: { select: { id: true, provider: true, sourceType: true } } },
+      })
+    : [];
+  const linksByClaim = new Map<string, typeof claimLinks>();
+  for (const link of claimLinks) {
+    const existing = linksByClaim.get(link.claimId) ?? [];
+    existing.push(link);
+    linksByClaim.set(link.claimId, existing);
+  }
+
   for (const source of sources) {
-    const links = source.claimLinks.map((l) => ({ relation: l.relation, otherProvider: "", otherSourceType: "" }));
+    const links = source.claimLinks.flatMap((l) => {
+      const others = (linksByClaim.get(l.claimId) ?? []).filter((o) => o.evidenceId !== source.id);
+      if (others.length === 0) {
+        return [{ relation: l.relation, otherProvider: "", otherSourceType: "" }];
+      }
+      return others.map((o) => ({
+        relation: l.relation,
+        otherProvider: o.evidence.provider,
+        otherSourceType: o.evidence.sourceType,
+      }));
+    });
     const cls = classifySource({
       provider: source.provider,
       sourceType: source.sourceType,
@@ -88,14 +112,14 @@ export async function recomputeVerification(entityType: string, entityId: string
 
   // Claim statuses derive from linked evidence
   if (entityType === "VENTURE" || entityType === "FOUNDER") {
-    const claimIds = (
+    const affectedClaimIds = (
       await db.claimEvidenceLink.findMany({
         where: { evidence: { entityType, entityId } },
         select: { claimId: true },
         distinct: ["claimId"],
       })
     ).map((c) => c.claimId);
-    for (const claimId of claimIds) {
+    for (const claimId of affectedClaimIds) {
       await recomputeClaimStatus(claimId);
     }
   }
@@ -163,13 +187,9 @@ export async function recomputeClaimStatus(claimId: string): Promise<void> {
     await db.claim.update({ where: { id: claimId }, data: { status: "UNVERIFIED" } });
     return;
   }
-  const authoritativeSupport = supported.some(
-    (l) => ["GITHUB_API", "ONCHAIN_RPC", "MARKET_API"].includes(l.evidence.provider)
-  );
+  const authoritativeSupport = supported.some((l) => ["GITHUB_API", "ONCHAIN_RPC", "MARKET_API"].includes(l.evidence.provider));
   const multipleSources = new Set(supported.map((l) => l.evidence.provider)).size >= 2;
-  if (authoritativeSupport && multipleSources) {
-    await db.claim.update({ where: { id: claimId }, data: { status: "SUPPORTED" } });
-  } else if (authoritativeSupport) {
+  if (authoritativeSupport || multipleSources) {
     await db.claim.update({ where: { id: claimId }, data: { status: "SUPPORTED" } });
   } else {
     await db.claim.update({ where: { id: claimId }, data: { status: "UNVERIFIED" } });

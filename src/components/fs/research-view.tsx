@@ -81,7 +81,7 @@ function toReportData(report: NonNullable<RunState["report"]>): ResearchReportDa
       id: s.id,
       title: s.heading,
       paragraphs: s.body.split(/\n{2,}/).filter(Boolean),
-      citationIds: [],
+      citationIds: Object.keys(report.citations).filter((cid) => s.body.includes(`[${cid}]`)),
     })),
     citations: Object.entries(report.citations).map(([cid, c]) => ({
       id: cid,
@@ -372,7 +372,7 @@ export function ResearchView({ ventureId, runId, account }: { ventureId?: string
                       <div className="flex flex-col gap-3">
                         <p className="fs-data text-2xs text-ink-muted">
                           {diff.data.summary.added} added · {diff.data.summary.removed} removed · {diff.data.summary.changed} changed ·{" "}
-                          {diff.data.summary.unchanged} unchanged · citations +{diff.data.citations.added.length} / -
+                          {diff.data.summary.unchanged} unchanged · evidence citations +{diff.data.citations.added.length} / -
                           {diff.data.citations.removed.length}
                         </p>
                         <ul className="flex flex-col gap-2">

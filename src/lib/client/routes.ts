@@ -7,7 +7,7 @@ export type Section =
   | "pricing" | "about" | "contact" | "legal" | "privacy" | "security-disclosure" | "faq"
   | "legal-terms" | "security" | "accessibility"
   | "auth"
-  | "dashboard" | "discover" | "dossier" | "research" | "watchlists" | "markets" | "entitlements" | "settings" | "admin" | "issuer" | "rooms"
+  | "dashboard" | "discover" | "dossier" | "research" | "watchlists" | "markets" | "entitlements" | "settings" | "admin" | "issuer" | "rooms" | "notifications"
   | "design-system";
 
 export interface RouteMatch {
@@ -41,6 +41,7 @@ const MARKETING_PATHS: Record<string, Section> = {
   entitlements: "entitlements",
   issuer: "issuer",
   rooms: "rooms",
+  notifications: "notifications",
   settings: "settings",
   admin: "admin",
   "design-system": "design-system",
@@ -72,6 +73,7 @@ const SECTION_PATHS: Partial<Record<Section, string>> = {
   entitlements: "/entitlements",
   issuer: "/issuer",
   rooms: "/rooms",
+  notifications: "/notifications",
   settings: "/settings",
   admin: "/admin",
   "design-system": "/design-system",
@@ -212,6 +214,7 @@ const SECTION_TITLES: Record<Section, string> = {
   entitlements: "Entitlements",
   issuer: "Issuer portal",
   rooms: "Research rooms",
+  notifications: "Notifications",
   settings: "Settings",
   admin: "Administration",
   "design-system": "Design system",
