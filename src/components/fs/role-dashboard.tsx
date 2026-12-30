@@ -12,6 +12,15 @@ type Watchlist = { id: string; name: string; items: Array<{ ventureId: string; n
 type Run = { id: string; question: string; status: string; venture: { name: string; slug: string }; report: { title: string; validationStatus: string } | null };
 type AlertEvent = { id: string; kind: string; summary: string; createdAt: string; read: boolean; venture: { name: string; slug: string } };
 
+/** New accounts get the getting-started checklist for their first 14 days. */
+export const NEW_USER_ONBOARDING_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+export function isNewUser(account: Pick<AccountState, "createdAt">, now: number = Date.now()): boolean {
+  if (!account.createdAt) return false;
+  const created = Date.parse(account.createdAt);
+  if (!Number.isFinite(created)) return false;
+  return now - created <= NEW_USER_ONBOARDING_WINDOW_MS;
+}
+
 export function RoleDashboard({ account }: { account: AccountState }) {
   const navigate = useApp((s) => s.navigate);
   const workspace = getRoleWorkspace(account);
@@ -50,7 +59,7 @@ export function RoleDashboard({ account }: { account: AccountState }) {
         <p className="text-sm text-ink-muted">Your profile personalizes this page; permissions come from workspace membership. Plan limits and server checks still apply.</p>
       </header>
 
-      {!dismissed && (
+      {!dismissed && isNewUser(account) && (
         <Card>
           <CardHeader>
             <CardTitle>Getting started</CardTitle>

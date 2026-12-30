@@ -350,6 +350,7 @@ export async function getAccountState(userId: string) {
     emailVerified: !!user.emailVerifiedAt,
     termsAccepted: !!user.termsAcceptedAt,
     termsVersion: user.termsVersion,
+    createdAt: user.createdAt.toISOString(),
     workspaces: memberships.map((m) => ({
       id: m.workspace.id,
       name: m.workspace.name,

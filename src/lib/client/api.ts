@@ -81,6 +81,7 @@ export type AccountState = {
   emailVerified: boolean;
   termsAccepted: boolean;
   termsVersion: string | null;
+  createdAt?: string;
   workspaceRole: string;
   activeWorkspaceId: string;
   workspaces: Array<{ id: string; name: string; role: string; kind: string }>;
