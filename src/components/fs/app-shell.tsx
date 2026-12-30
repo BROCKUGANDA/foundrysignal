@@ -26,6 +26,8 @@ import { api, type AccountState, type Capabilities } from "@/lib/client/api";
 import { Drawer, DrawerContent } from "@/components/fs/ui/overlay";
 import { getRoleWorkspace } from "@/lib/client/role-workspace";
 import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
+import { CommandPalette } from "./command-palette";
+import { isCommandPaletteShortcut, platformShortcutLabel } from "@/lib/client/shortcuts";
 
 interface NavEntry {
   section: Section;
@@ -37,6 +39,7 @@ interface NavEntry {
 
 const PLATFORM_NAV: NavEntry[] = [
   { section: "discover", label: "Discover", glyph: "venture", hint: "Venture directory" },
+  { section: "compare", label: "Compare", glyph: "claim", hint: "Side-by-side venture comparison" },
   { section: "research", label: "Analyst", glyph: "research", hint: "Evidence-grounded reports" },
   { section: "watchlists", label: "Watchlists", glyph: "watchlist", hint: "Tracked ventures" },
   { section: "notifications", label: "Notifications", glyph: "watchlist", hint: "Alerts and billing notices" },
@@ -67,6 +70,8 @@ export function AppShell({
   const setSidebarOpen = useApp((s) => s.setSidebarOpen);
   const [globalQ, setGlobalQ] = React.useState("");
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const [paletteOpen, setPaletteOpen] = React.useState(false);
+  const [shortcutLabel, setShortcutLabel] = React.useState("Ctrl K");
   const [isDesktop, setIsDesktop] = React.useState(false);
   const searchRef = React.useRef<HTMLInputElement>(null);
   const menuButtonRef = React.useRef<HTMLButtonElement>(null);
@@ -138,6 +143,27 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  React.useEffect(() => {
+    setShortcutLabel(platformShortcutLabel(navigator.platform));
+  }, []);
+
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!isCommandPaletteShortcut(event)) return;
+      event.preventDefault();
+      if (paletteOpen) {
+        setPaletteOpen(false);
+        return;
+      }
+      // Do not stack the palette over another modal (intake, account drawer, etc.).
+      if (document.querySelector('[role="dialog"][data-state="open"]')) return;
+      setAccountMenuOpen(false);
+      setPaletteOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [paletteOpen]);
+
   const isActive = (entry: NavEntry) =>
     section === entry.section ||
     (entry.section === "dashboard" && (section === "home" || section === "auth")) ||
@@ -175,6 +201,14 @@ export function AppShell({
         </button>
         <span className="fs-brand hidden text-sm font-semibold text-ink min-[380px]:inline">FoundrySignal</span>
         <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Open command palette"
+            onClick={() => setPaletteOpen(true)}
+            className="fs-touch fs-press inline-flex size-8 items-center justify-center rounded-md text-ink-muted hover:text-ink"
+          >
+            <Icon name="search" size={18} />
+          </button>
           <ThemeToggle size="sm" />
           <AccountButton
             account={account}
@@ -318,8 +352,22 @@ export function AppShell({
             />
           </form>
 
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            className="shrink-0"
+          >
+            <Icon name="search" size={13} />
+            <span className="hidden xl:inline">Jump to…</span>
+            <kbd className="fs-data hidden rounded border border-[var(--fs-border)] px-1.5 text-2xs text-ink-faint xl:inline-block">
+              {shortcutLabel}
+            </kbd>
+          </Button>
+
           <div className="ml-auto flex items-center gap-1.5">
-            <Tooltip content="Keyboard shortcuts: press / to search">
+            <Tooltip content={`Keyboard shortcuts: press / to search, ${shortcutLabel} for commands`}>
               <span className="fs-data hidden rounded border border-[var(--fs-border)] px-1.5 py-0.5 text-2xs text-ink-faint xl:inline-block">
                 /
               </span>
@@ -430,6 +478,13 @@ export function AppShell({
           </div>
         </DrawerContent>
       </Drawer>
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        entries={navEntries}
+        onNavigate={go}
+        onOpenVenture={(slug) => navigate("dossier", { slug })}
+      />
     </div>
   );
 }

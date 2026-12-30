@@ -29,6 +29,10 @@ const DossierView = dynamic(
   () => import("@/components/fs/dossier-view").then((m) => ({ default: m.DossierView })),
   { loading: () => <LoadingState rows={4} kind="card" label="Loading dossier" /> },
 );
+const CompareView = dynamic(
+  () => import("@/components/fs/compare-view").then((m) => ({ default: m.CompareView })),
+  { loading: () => <LoadingState rows={4} kind="table" label="Loading comparison" /> },
+);
 const ResearchView = dynamic(
   () => import("@/components/fs/research-view").then((m) => ({ default: m.ResearchView })),
   { loading: () => <LoadingState rows={4} label="Loading AI analyst" /> },
@@ -245,6 +249,7 @@ function FoundrySignalRouter() {
         <RoleDashboard account={activeAccount} />
       )}
       {match.section === "discover" && <DiscoverView account={activeAccount} />}
+      {match.section === "compare" ? <CompareView /> : null}
       {match.section === "dossier" && match.params.slug ? (
         <DossierView slug={match.params.slug} account={activeAccount} tab={match.params.tab} />
       ) : null}

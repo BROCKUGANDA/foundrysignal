@@ -22,6 +22,12 @@
 
 export { Button, buttonVariants, type ButtonProps } from "./ui/button";
 export {
+  CopyButton,
+  CopyLinkButton,
+  type CopyButtonProps,
+  type CopyLinkButtonProps,
+} from "./ui/copy-button";
+export {
   Badge,
   badgeVariants,
   VerificationBadge,

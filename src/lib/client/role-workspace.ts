@@ -32,6 +32,7 @@ export function getRoleWorkspace(
       "dashboard",
       "entitlements",
       ...PERSONAS[persona].priorities,
+      "compare",
       "issuer",
       ...(options.rooms ? (["rooms"] as Section[]) : []),
       "settings",

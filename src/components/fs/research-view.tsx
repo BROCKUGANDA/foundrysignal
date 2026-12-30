@@ -10,6 +10,7 @@ import {
   Button,
   Card,
   CardContent,
+  CopyLinkButton,
   DegradedState,
   EmptyState,
   ErrorState,
@@ -29,9 +30,10 @@ import {
   type ResearchRunStatus,
   type SuggestedQuestion,
 } from "@/components/fs";
-import { api, type AccountState, type Capabilities, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
-import { useApp } from "@/lib/client/store";
-import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
+ import { api, type AccountState, type Capabilities, type ReportData, type VentureSummary, type ListResponse } from "@/lib/client/api";
+ import { useApp } from "@/lib/client/store";
+ import { sectionToPath } from "@/lib/client/routes";
+ import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
 
 interface RunState {
   id: string;
@@ -308,6 +310,22 @@ export function ResearchView({ ventureId, runId, account }: { ventureId?: string
           {runId && run.isError && (
             <ErrorState title="Run unavailable" message={(run.error as Error).message} onRetry={() => run.refetch()} />
           )}
+
+          {runId && run.data ? (
+            <div className="flex justify-end">
+              <CopyLinkButton
+                path={sectionToPath("research", {
+                  run: run.data.id,
+                  ...(run.data.venture?.slug ? { venture: run.data.venture.slug } : {}),
+                })}
+                label="Copy run link"
+                successMessage="Run link copied"
+                variant="outline"
+                size="sm"
+                showLabel
+              />
+            </div>
+          ) : null}
 
           {runId && run.data && !run.data.report && (
             <Card>

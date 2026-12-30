@@ -7,7 +7,7 @@ export type Section =
   | "pricing" | "about" | "contact" | "legal" | "privacy" | "security-disclosure" | "faq"
   | "legal-terms" | "security" | "accessibility"
   | "auth"
-  | "dashboard" | "discover" | "dossier" | "research" | "watchlists" | "markets" | "entitlements" | "settings" | "admin" | "issuer" | "rooms" | "notifications"
+  | "dashboard" | "discover" | "compare" | "dossier" | "research" | "watchlists" | "markets" | "entitlements" | "settings" | "admin" | "issuer" | "rooms" | "notifications"
   | "design-system";
 
 export interface RouteMatch {
@@ -35,6 +35,7 @@ const MARKETING_PATHS: Record<string, Section> = {
   auth: "auth",
   dashboard: "dashboard",
   discover: "discover",
+  compare: "compare",
   research: "research",
   watchlists: "watchlists",
   markets: "markets",
@@ -67,6 +68,7 @@ const SECTION_PATHS: Partial<Record<Section, string>> = {
   auth: "/auth",
   dashboard: "/dashboard",
   discover: "/discover",
+  compare: "/compare",
   research: "/research",
   watchlists: "/watchlists",
   markets: "/markets",
@@ -99,6 +101,12 @@ export function sectionToPath(section: Section, params: Record<string, string> =
     if (params.checkout) qs.set("checkout", params.checkout);
     if (params.billing) qs.set("billing", params.billing);
     if (params.reference) qs.set("reference", params.reference);
+    const s = qs.toString();
+    return s ? `${base}?${s}` : base;
+  }
+  if (section === "compare") {
+    const qs = new URLSearchParams();
+    if (params.slugs) qs.set("slugs", params.slugs);
     const s = qs.toString();
     return s ? `${base}?${s}` : base;
   }
@@ -150,6 +158,10 @@ export function pathToSection(pathname: string, search: string): RouteMatch | nu
     if (section === "discover") {
       const q = qs.get("q");
       if (q) params.q = q;
+    }
+    if (section === "compare") {
+      const slugs = qs.get("slugs");
+      if (slugs) params.slugs = slugs;
     }
     if (section === "auth") {
       for (const key of ["invite", "verify", "reset", "mode", "oauth", "sso"] as const) {
@@ -207,6 +219,7 @@ const SECTION_TITLES: Record<Section, string> = {
   auth: "Sign in",
   dashboard: "Workspace",
   discover: "Discover",
+  compare: "Compare ventures",
   dossier: "Venture dossier",
   research: "AI analyst",
   watchlists: "Watchlists",

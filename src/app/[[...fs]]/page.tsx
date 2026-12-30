@@ -42,6 +42,7 @@ export function generateStaticParams() {
     { fs: ["accessibility"] },
     { fs: ["auth"] },
     { fs: ["discover"] },
+    { fs: ["compare"] },
     { fs: ["research"] },
     { fs: ["watchlists"] },
     { fs: ["markets"] },
@@ -66,7 +67,12 @@ export async function generateMetadata({ params }: { params: Promise<{ fs?: stri
 
   // App surfaces: noindex (session-gated), descriptive title only.
   if (!match) return { title: "Page not found", robots: { index: false, follow: false } };
-  const title = match.section === "dossier" ? "Venture dossier" : undefined;
+  const title =
+    match.section === "dossier"
+      ? "Venture dossier"
+      : match.section === "compare"
+        ? "Compare ventures"
+        : undefined;
 
   return {
     ...(title ? { title } : {}),

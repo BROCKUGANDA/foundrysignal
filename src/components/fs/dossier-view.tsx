@@ -12,6 +12,8 @@ import {
   Badge,
   Button,
   Card,
+  CopyButton,
+  CopyLinkButton,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -44,9 +46,10 @@ import {
   timeAgo,
   toast,
 } from "@/components/fs";
-import { api, type AccountState, type Dossier, type EvidenceRecord } from "@/lib/client/api";
-import { useApp } from "@/lib/client/store";
-import { CHAIN_REGISTRY, type ChainReference } from "@/lib/chains/registry";
+ import { api, type AccountState, type Dossier, type EvidenceRecord } from "@/lib/client/api";
+ import { useApp } from "@/lib/client/store";
+ import { sectionToPath } from "@/lib/client/routes";
+ import { CHAIN_REGISTRY, type ChainReference } from "@/lib/chains/registry";
 
 interface ChainAssetAssociation {
   associationId: string;
@@ -70,33 +73,6 @@ interface ChainAssetAssociation {
 
 interface ChainAssetsResponse {
   items: ChainAssetAssociation[];
-}
-
-/* ─── Copy control ──────────────────────────────────────────────────── */
-
-function CopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = React.useState(false);
-
-  return (
-    <button
-      type="button"
-      aria-label={`Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1200);
-        } catch {
-          toast.error("Clipboard unavailable", { description: "Select the value and copy it manually." });
-        }
-      }}
-      className="fs-press inline-flex items-center rounded p-0.5 text-ink-faint transition-colors duration-fast ease-out hover:text-ink"
-    >
-      <Icon name={copied ? "check" : "copy"} size={12} />
-      <span className="fs-sr-only">{copied ? "Copied" : `Copy ${label}`}</span>
-    </button>
-  );
 }
 
 /* ─── Dossier ───────────────────────────────────────────────────────── */
@@ -292,7 +268,7 @@ export function DossierView({
                 <span className="fs-data inline-flex items-center gap-1">
                   <Glyph name="token" size={11} />
                   {shortHash(d.tokenAssets[0].mint, 6, 4)}
-                  <CopyButton value={d.tokenAssets[0].mint} label="mint address" />
+                  <CopyButton value={d.tokenAssets[0].mint} label="Copy mint address" />
                 </span>
               ) : null}
 
@@ -301,34 +277,44 @@ export function DossierView({
           </div>
 
           <div className="flex flex-col items-end gap-2">
-            {canEdit ? (
-              <div className="flex gap-2">
-                {watchlists.data && watchlists.data.length > 0 ? (
-                  <Select
-                    aria-label="Add to watchlist"
-                    placeholder="Add to watchlist…"
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <CopyLinkButton
+                path={sectionToPath("dossier", tab === "overview" ? { slug } : { slug, tab })}
+                label="Copy dossier link"
+                successMessage="Dossier link copied"
+                variant="outline"
+                size="sm"
+                showLabel
+              />
+              {canEdit ? (
+                <>
+                  {watchlists.data && watchlists.data.length > 0 ? (
+                    <Select
+                      aria-label="Add to watchlist"
+                      placeholder="Add to watchlist…"
+                      size="sm"
+                      className="w-44"
+                      value=""
+                      onValueChange={(id) => addToWatchlist.mutate(id)}
+                      options={watchlists.data.map((w) => ({
+                        value: w.id,
+                        label: `${w.name}${w.items.some((i) => i.ventureId === venture.id) ? " ✓" : ""}`,
+                      }))}
+                    />
+                  ) : null}
+                  <Button
+                    variant="outline"
                     size="sm"
-                    className="w-44"
-                    value=""
-                    onValueChange={(id) => addToWatchlist.mutate(id)}
-                    options={watchlists.data.map((w) => ({
-                      value: w.id,
-                      label: `${w.name}${w.items.some((i) => i.ventureId === venture.id) ? " ✓" : ""}`,
-                    }))}
-                  />
-                ) : null}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => refresh.mutate()}
-                  loading={refresh.isPending}
-                  loadingLabel="Queuing"
-                >
-                  <Icon name="refresh" size={13} />
-                  Refresh
-                </Button>
-              </div>
-            ) : null}
+                    onClick={() => refresh.mutate()}
+                    loading={refresh.isPending}
+                    loadingLabel="Queuing"
+                  >
+                    <Icon name="refresh" size={13} />
+                    Refresh
+                  </Button>
+                </>
+              ) : null}
+            </div>
             <p className="fs-data text-2xs text-ink-faint">
               {formatCompact(d.evidenceCount)} evidence records · updated {timeAgo(venture.updatedAt)}
             </p>
@@ -1085,7 +1071,7 @@ function ChainAssetsPanel({ slug, canEdit }: { slug: string; canEdit: boolean })
                         </div>
                         <p className="fs-data mt-1 text-2xs text-ink-muted">{network?.label ?? "Legacy network unknown"} · {item.asset.standard}</p>
                       </div>
-                      <CopyButton value={item.asset.canonicalAddress} label="chain asset address" />
+                      <CopyButton value={item.asset.canonicalAddress} label="Copy chain asset address" />
                     </div>
                     <code className="fs-data mt-2 block break-all text-2xs text-ink-faint">{item.asset.canonicalAddress}</code>
                     {item.latestObservation ? (
@@ -1475,4 +1461,4 @@ function ReportsTab({ dossier }: { dossier: Dossier }) {
   );
 }
 
-export { CopyButton, buildEvidenceGraph };
+export { buildEvidenceGraph };

@@ -143,12 +143,17 @@ export function DiscoverView({ account }: { account: AccountState }) {
             Nothing is paid placement — origin is disclosed on each record.
           </p>
         </div>
-        {canRegister ? (
-          <Button onClick={() => setIntakeOpen(true)} className="shrink-0">
-            <Icon name="plus" size={15} />
-            Register venture
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="outline" onClick={() => navigate("compare")}>
+            Compare ventures
           </Button>
-        ) : null}
+          {canRegister ? (
+            <Button onClick={() => setIntakeOpen(true)}>
+              <Icon name="plus" size={15} />
+              Register venture
+            </Button>
+          ) : null}
+        </div>
       </header>
 
       {/* Filters */}
