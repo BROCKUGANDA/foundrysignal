@@ -34,8 +34,9 @@ interface AlertRow {
   kind: string;
   active: boolean;
   venture: { name: string; slug: string };
+  threshold: { priceChangePct?: number } | null;
   lastEvaluatedAt: string | null;
-  events: Array<{ id: string; summary: string; createdAt: string; read: boolean }>;
+  events: Array<{ id: string; summary: string; createdAt: string; readAt: string | null }>;
 }
 interface AlertEvent {
   id: string;
@@ -64,6 +65,11 @@ export function WatchlistsView({ account }: { account: AccountState }) {
   const [alertVenture, setAlertVenture] = useState("");
   const [alertKind, setAlertKind] = useState("RELEASE_PUBLISHED");
   const [marketThreshold, setMarketThreshold] = useState("20");
+  const [editingListId, setEditingListId] = useState<string | null>(null);
+  const [editListName, setEditListName] = useState("");
+  const [editingAlertId, setEditingAlertId] = useState<string | null>(null);
+  const [editAlertKind, setEditAlertKind] = useState("RELEASE_PUBLISHED");
+  const [editAlertThreshold, setEditAlertThreshold] = useState("20");
 
   const watchlists = useQuery({ queryKey: ["watchlists"], queryFn: () => api.get<Watchlist[]>("/api/v1/watchlists") });
   const alerts = useQuery({ queryKey: ["alerts"], queryFn: () => api.get<AlertRow[]>("/api/v1/alerts") });
@@ -84,6 +90,25 @@ export function WatchlistsView({ account }: { account: AccountState }) {
     mutationFn: (p: { watchlistId: string; ventureId: string }) => api.del(`/api/v1/watchlists/${p.watchlistId}/items?ventureId=${p.ventureId}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["watchlists"] }),
     onError: (e) => toast.apiError("Item not removed", e),
+  });
+
+  const renameList = useMutation({
+    mutationFn: () => api.patch(`/api/v1/watchlists/${editingListId}`, { name: editListName.trim() }),
+    onSuccess: () => {
+      setEditingListId(null);
+      void qc.invalidateQueries({ queryKey: ["watchlists"] });
+      toast.success("Watchlist renamed");
+    },
+    onError: (e) => toast.apiError("Watchlist not renamed", e),
+  });
+
+  const deleteList = useMutation({
+    mutationFn: (id: string) => api.del(`/api/v1/watchlists?id=${encodeURIComponent(id)}`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["watchlists"] });
+      toast.success("Watchlist deleted");
+    },
+    onError: (e) => toast.apiError("Watchlist not deleted", e),
   });
 
   const createAlert = useMutation({
@@ -112,6 +137,30 @@ export function WatchlistsView({ account }: { account: AccountState }) {
     onError: (e) => toast.apiError("Alert rule not deleted", e),
   });
 
+  const editAlert = useMutation({
+    mutationFn: (p: { id: string; kind: string; priceChangePct?: number }) =>
+      api.patch("/api/v1/alerts", {
+        id: p.id,
+        kind: p.kind,
+        ...(p.kind === "MARKET_MOVE" ? { threshold: { priceChangePct: p.priceChangePct } } : {}),
+      }),
+    onSuccess: () => {
+      setEditingAlertId(null);
+      void qc.invalidateQueries({ queryKey: ["alerts"] });
+      toast.success("Alert rule updated");
+    },
+    onError: (e) => toast.apiError("Alert rule not updated", e),
+  });
+
+  const markOneRead = useMutation({
+    mutationFn: (id: string) => api.patch<{ updated: number }>("/api/v1/alerts/events", { ids: [id] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["alert-events"] });
+      void qc.invalidateQueries({ queryKey: ["alerts-unread"] });
+    },
+    onError: (e) => toast.apiError("Alert event not updated", e),
+  });
+
   const markAllRead = useMutation({
     mutationFn: () => api.patch<{ updated: number }>("/api/v1/alerts/events", { all: true }),
     onSuccess: () => {
@@ -127,6 +176,10 @@ export function WatchlistsView({ account }: { account: AccountState }) {
   const thresholdValid =
     alertKind !== "MARKET_MOVE" ||
     (Number.isFinite(thresholdValue) && thresholdValue >= 0.1 && thresholdValue <= 1000);
+  const editThresholdValue = Number(editAlertThreshold);
+  const editThresholdValid =
+    editAlertKind !== "MARKET_MOVE" ||
+    (Number.isFinite(editThresholdValue) && editThresholdValue >= 0.1 && editThresholdValue <= 1000);
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
@@ -194,6 +247,56 @@ export function WatchlistsView({ account }: { account: AccountState }) {
                 </Badge>
               </CardHeader>
               <CardContent>
+                {canEdit && (
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
+                    {editingListId === w.id ? (
+                      <>
+                        <Input
+                          size="sm"
+                          value={editListName}
+                          onChange={(e) => setEditListName(e.target.value)}
+                          aria-label={`Rename ${w.name}`}
+                          maxLength={80}
+                          className="max-w-xs"
+                        />
+                        <Button
+                          size="sm"
+                          disabled={!editListName.trim() || renameList.isPending}
+                          loading={renameList.isPending}
+                          onClick={() => renameList.mutate()}
+                        >
+                          Save
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEditingListId(null)}>Cancel</Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingListId(w.id);
+                            setEditListName(w.name);
+                          }}
+                        >
+                          Rename
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={deleteList.isPending && deleteList.variables === w.id}
+                          onClick={() => {
+                            if (typeof window !== "undefined" && window.confirm(`Delete watchlist "${w.name}"?`)) {
+                              deleteList.mutate(w.id);
+                            }
+                          }}
+                        >
+                          Delete
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
                 {w.items.length === 0 ? (
                   <p className="text-xs text-ink-muted">Empty — add ventures from a dossier.</p>
                 ) : (
@@ -317,10 +420,26 @@ export function WatchlistsView({ account }: { account: AccountState }) {
                 </div>
                 <div className="fs-data mt-1 text-2xs text-ink-faint">
                   last evaluated {a.lastEvaluatedAt ? new Date(a.lastEvaluatedAt).toLocaleString() : "never"} · {a.events.length} event(s)
+                  {a.kind === "MARKET_MOVE" && a.threshold?.priceChangePct ? ` · threshold ${a.threshold.priceChangePct}%` : ""}
                 </div>
+                {a.events[0] && (
+                  <div className="mt-1 truncate text-2xs text-ink-faint">{a.events[0].summary}</div>
+                )}
               </div>
               {canEdit ? (
                 <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Edit alert rule for ${a.venture.name}`}
+                    onClick={() => {
+                      setEditingAlertId(a.id);
+                      setEditAlertKind(a.kind);
+                      setEditAlertThreshold(String(a.threshold?.priceChangePct ?? 20));
+                    }}
+                  >
+                    Edit
+                  </Button>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -335,6 +454,37 @@ export function WatchlistsView({ account }: { account: AccountState }) {
                   </Button>
                 </div>
               ) : null}
+              {canEdit && editingAlertId === a.id && (
+                <div className="flex w-full flex-wrap items-end gap-2 border-t border-[var(--fs-border)] pt-2">
+                  <div className="w-52">
+                    <Select size="sm" aria-label={`Kind for ${a.venture.name}`} value={editAlertKind} onValueChange={setEditAlertKind} options={ALERT_KIND_OPTIONS} />
+                  </div>
+                  {editAlertKind === "MARKET_MOVE" && (
+                    <div className="w-32">
+                      <Input
+                        size="sm"
+                        type="number"
+                        min={0.1}
+                        max={1000}
+                        step={0.1}
+                        value={editAlertThreshold}
+                        onChange={(e) => setEditAlertThreshold(e.target.value)}
+                        aria-label="Edit threshold percent"
+                        placeholder="% threshold"
+                      />
+                    </div>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={!editThresholdValid || editAlert.isPending}
+                    loading={editAlert.isPending}
+                    onClick={() => editAlert.mutate({ id: a.id, kind: editAlertKind, priceChangePct: editAlertKind === "MARKET_MOVE" ? editThresholdValue : undefined })}
+                  >
+                    Save rule
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setEditingAlertId(null)}>Cancel</Button>
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -375,6 +525,11 @@ export function WatchlistsView({ account }: { account: AccountState }) {
               <span className="fs-data ml-auto shrink-0 text-2xs text-ink-faint">
                 {e.venture.name} · {new Date(e.createdAt).toLocaleString()}
               </span>
+              {!e.read && (
+                <Button size="sm" variant="ghost" loading={markOneRead.isPending && markOneRead.variables === e.id} onClick={() => markOneRead.mutate(e.id)}>
+                  Mark read
+                </Button>
+              )}
             </li>
           ))}
         </ul>

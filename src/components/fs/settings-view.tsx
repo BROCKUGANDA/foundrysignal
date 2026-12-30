@@ -13,6 +13,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  CopyButton,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -125,6 +126,7 @@ interface BillingPaymentRow {
   receiptNumber: string | null;
   paidAt: string | null;
   refundedAt: string | null;
+  refundedAmountSubunit?: number;
   createdAt: string;
 }
 
@@ -582,11 +584,28 @@ function BillingSection({
                         <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-2xs">
                           <div className="min-w-0">
                             <div className="text-ink">{p.planCode} · {p.amountDisplay} {p.currency}</div>
-                            <div className="fs-data text-ink-faint">{p.reference} · {p.provider}{p.channel ? ` · ${p.channel}` : ""}</div>
+                            <div className="fs-data text-ink-faint">
+                              {p.reference} · {p.provider}{p.channel ? ` · ${p.channel}` : ""}
+                              {p.receiptNumber ? ` · receipt ${p.receiptNumber}` : ""}
+                            </div>
+                            {(p.refundedAmountSubunit ?? 0) > 0 && (
+                              <div className="fs-data text-ink-faint">
+                                Refunded {(p.refundedAmountSubunit! / 100).toFixed(2)} {p.currency}
+                                {p.refundedAt ? ` on ${new Date(p.refundedAt).toLocaleDateString()}` : ""}
+                              </div>
+                            )}
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Badge tone={p.status === "SUCCEEDED" ? "success" : p.status === "REFUNDED" || p.status === "PARTIALLY_REFUNDED" ? "warning" : p.status === "FAILED" ? "danger" : "neutral"}>{p.status}</Badge>
                             <span className="fs-data text-ink-faint">{p.paidAt ? new Date(p.paidAt).toLocaleDateString() : "—"}</span>
+                            <a
+                              href={`/api/v1/billing/payments/${p.id}/receipt`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="fs-data text-2xs text-[var(--fs-accent-fg)] underline underline-offset-2"
+                            >
+                              Receipt
+                            </a>
                           </div>
                         </li>
                       ))}
@@ -603,9 +622,29 @@ function BillingSection({
                             <div className="text-ink">{c.planCode} · {c.amountDisplay} {c.currency}</div>
                             <div className="fs-data text-ink-faint">{c.reference}{c.failureReason ? ` · ${c.failureReason}` : ""}</div>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Badge tone={c.status === "SUCCEEDED" ? "success" : c.status === "PENDING" ? "warning" : "neutral"}>{c.status}</Badge>
                             <span className="fs-data text-ink-faint">{new Date(c.createdAt).toLocaleDateString()}</span>
+                            {c.status === "PENDING" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                loading={verify.isPending && verify.variables === c.reference}
+                                onClick={() => verify.mutate(c.reference)}
+                              >
+                                Verify
+                              </Button>
+                            )}
+                            {(c.status === "FAILED" || c.status === "ABANDONED") && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                loading={startCheckout.isPending && startCheckout.variables === c.planCode}
+                                onClick={() => startCheckout.mutate(c.planCode)}
+                              >
+                                Retry
+                              </Button>
+                            )}
                           </div>
                         </li>
                       ))}
@@ -627,6 +666,102 @@ function BillingSection({
   );
 }
 
+function WorkspaceSection({
+  account,
+  onAccountRefresh,
+}: {
+  account: AccountState;
+  onAccountRefresh: (a: AccountState) => void;
+}) {
+  const qc = useQueryClient();
+  const current = account.workspaces.find((w) => w.id === account.activeWorkspaceId) ?? account.workspaces[0];
+  const [name, setName] = useState(current?.name ?? "");
+  const [newName, setNewName] = useState("");
+  const canRename = account.workspaceRole === "OWNER" || account.workspaceRole === "ADMIN";
+
+  const rename = useMutation({
+    mutationFn: () => api.patch<{ workspace: { id: string; name: string } }>(`/api/v1/workspaces/${account.activeWorkspaceId}`, { name: name.trim() }),
+    onSuccess: (data) => {
+      onAccountRefresh({
+        ...account,
+        workspaces: account.workspaces.map((w) => (w.id === data.workspace.id ? { ...w, name: data.workspace.name } : w)),
+      });
+      void qc.invalidateQueries({ queryKey: ["account"] });
+      toast.success("Workspace renamed");
+    },
+    onError: (e) => toast.apiError("Workspace not renamed", e),
+  });
+
+  const create = useMutation({
+    mutationFn: () => api.post<{ workspace: { id: string; name: string } }>("/api/v1/workspaces", { name: newName.trim() }),
+    onSuccess: (data) => {
+      toast.success(`Workspace "${data.workspace.name}" created`);
+      qc.clear();
+      window.location.assign("/settings");
+    },
+    onError: (e) => toast.apiError("Workspace not created", e),
+  });
+
+  React.useEffect(() => {
+    setName(current?.name ?? "");
+  }, [current?.id, current?.name]);
+
+  return (
+    <SectionShell title="Workspace" glyph="founder" id="fs-workspace">
+      <div className="flex flex-col gap-3">
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Current workspace</CardTitle></CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="fs-data text-2xs text-ink-faint">
+              {current?.kind?.toLowerCase() ?? "personal"} · your role {account.workspaceRole}
+            </div>
+            {canRename ? (
+              <div className="flex flex-wrap items-end gap-2">
+                <Field id="fs-workspace-name" label="Workspace name" className="min-w-56 flex-1">
+                  {(props) => <Input {...props} value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />}
+                </Field>
+                <Button
+                  size="sm"
+                  disabled={name.trim().length < 2 || name.trim() === current?.name}
+                  loading={rename.isPending}
+                  onClick={() => rename.mutate()}
+                >
+                  Save name
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-ink-muted">Only workspace OWNER or ADMIN can rename this workspace.</p>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader><CardTitle className="text-sm">Create a workspace</CardTitle></CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            <p className="text-2xs leading-relaxed text-ink-muted">
+              Start a separate TEAM workspace. It begins on Explorer; choose a plan in Billing to unlock team features.
+            </p>
+            <div className="flex flex-wrap items-end gap-2">
+              <Field id="fs-new-workspace-name" label="New workspace name" className="min-w-56 flex-1">
+                {(props) => <Input {...props} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Diligence team" maxLength={120} />}
+              </Field>
+              <Button
+                size="sm"
+                disabled={newName.trim().length < 2}
+                loading={create.isPending}
+                loadingLabel="Creating"
+                onClick={() => create.mutate()}
+              >
+                Create workspace
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </SectionShell>
+  );
+}
+
 function TeamSection({ account, canManage }: { account: AccountState; canManage: boolean }) {
   const qc = useQueryClient();
   const team = useQuery({
@@ -636,16 +771,41 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
   });
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("ANALYST");
+  const [lastInvite, setLastInvite] = useState<{ acceptUrl: string; delivered: boolean; email: string } | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<TeamMember | null>(null);
 
   const invite = useMutation({
-    mutationFn: () => api.post(`/api/v1/workspaces/${account.activeWorkspaceId}/invitations`, { email: email.trim(), role }),
-    onSuccess: () => {
+    mutationFn: (input: { email: string; role: string }) =>
+      api.post<{ invitationId: string; acceptUrl: string; delivered: boolean; devLink: boolean; expiresAt: string }>(
+        `/api/v1/workspaces/${account.activeWorkspaceId}/invitations`,
+        { email: input.email.trim(), role: input.role },
+      ),
+    onSuccess: (data, input) => {
       setEmail("");
+      setLastInvite({ acceptUrl: data.acceptUrl, delivered: data.delivered, email: input.email.trim() });
       void qc.invalidateQueries({ queryKey: ["workspace-team"] });
       void qc.invalidateQueries({ queryKey: ["entitlements"] });
-      toast.success("Invitation sent");
+      if (data.delivered) toast.success("Invitation sent");
+      else toast.warning("Invitation saved — share the link manually", { description: "Email delivery is not configured or failed." });
     },
     onError: (e) => toast.apiError("Invitation not sent", e),
+  });
+
+  const removeMember = useMutation({
+    mutationFn: (member: TeamMember) =>
+      api.del(`/api/v1/workspaces/${account.activeWorkspaceId}/memberships/${member.membershipId}`),
+    onSuccess: (data, member) => {
+      setPendingRemove(null);
+      void qc.invalidateQueries({ queryKey: ["workspace-team"] });
+      void qc.invalidateQueries({ queryKey: ["entitlements"] });
+      if (member.userId === account.userId) {
+        toast.success("You left the workspace");
+        window.location.assign("/settings");
+      } else {
+        toast.success(`${member.email} removed`);
+      }
+    },
+    onError: (e) => toast.apiError("Member not removed", e),
   });
   const revoke = useMutation({
     mutationFn: (id: string) => api.del(`/api/v1/invitations/${id}`),
@@ -715,18 +875,23 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
                     <div className="text-xs text-ink">{m.name ?? m.email}</div>
                     <div className="fs-data text-2xs text-ink-faint">{m.email}</div>
                   </div>
-                  <Select
-                    size="sm"
-                    aria-label={`Role for ${m.email}`}
-                    value={m.role}
-                    disabled={account.workspaceRole !== "OWNER" && !["ANALYST", "VIEWER"].includes(m.role)}
-                    options={(() => {
-                      const roles = account.workspaceRole === "OWNER" ? ["OWNER", "ADMIN", "ANALYST", "VIEWER"] : ["ANALYST", "VIEWER"];
-                      const withCurrent = roles.includes(m.role) ? roles : [...roles, m.role];
-                      return withCurrent.map((r) => ({ value: r, label: r }));
-                    })()}
-                    onValueChange={(next) => changeRole.mutate({ memberId: m.membershipId, role: next })}
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      size="sm"
+                      aria-label={`Role for ${m.email}`}
+                      value={m.role}
+                      disabled={account.workspaceRole !== "OWNER" && !["ANALYST", "VIEWER"].includes(m.role)}
+                      options={(() => {
+                        const roles = account.workspaceRole === "OWNER" ? ["OWNER", "ADMIN", "ANALYST", "VIEWER"] : ["ANALYST", "VIEWER"];
+                        const withCurrent = roles.includes(m.role) ? roles : [...roles, m.role];
+                        return withCurrent.map((r) => ({ value: r, label: r }));
+                      })()}
+                      onValueChange={(next) => changeRole.mutate({ memberId: m.membershipId, role: next })}
+                    />
+                    <Button size="sm" variant="ghost" onClick={() => setPendingRemove(m)}>
+                      {m.userId === account.userId ? "Leave" : "Remove"}
+                    </Button>
+                  </div>
                 </div>
               ))}
             </CardContent>
@@ -744,16 +909,30 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
                   onValueChange={setRole}
                   options={(account.workspaceRole === "OWNER" ? ["ADMIN", "ANALYST", "VIEWER"] : ["ANALYST", "VIEWER"]).map((r) => ({ value: r, label: r }))}
                 />
-                <Button size="sm" disabled={!email.trim() || invite.isPending} loading={invite.isPending} onClick={() => invite.mutate()}>
+                <Button size="sm" disabled={!email.trim() || invite.isPending} loading={invite.isPending} onClick={() => invite.mutate({ email, role })}>
                   Send invite
                 </Button>
               </div>
+              {lastInvite && !lastInvite.delivered && lastInvite.acceptUrl && (
+                <div className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-2xs text-ink-muted">
+                      Email delivery is unavailable. Share this invitation link with {lastInvite.email}:
+                    </span>
+                    <CopyButton value={lastInvite.acceptUrl} label="Copy invitation link" successMessage="Invitation link copied" size="sm" variant="outline" showLabel />
+                  </div>
+                  <code className="fs-data mt-2 block break-all text-2xs text-ink-secondary">{lastInvite.acceptUrl}</code>
+                </div>
+              )}
               {team.data.invitations.length > 0 && (
                 <ul className="flex flex-col gap-1">
                   {team.data.invitations.map((i) => (
                     <li key={i.id} className="flex items-center justify-between gap-2 text-2xs text-ink-muted">
                       <span>{i.email} · {i.role} · expires {new Date(i.expiresAt).toLocaleDateString()}</span>
-                      <Button size="sm" variant="ghost" onClick={() => revoke.mutate(i.id)}>Revoke</Button>
+                      <div className="flex items-center gap-1">
+                        <Button size="sm" variant="ghost" disabled={invite.isPending} onClick={() => invite.mutate({ email: i.email, role: i.role })}>Resend</Button>
+                        <Button size="sm" variant="ghost" onClick={() => revoke.mutate(i.id)}>Revoke</Button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -762,6 +941,37 @@ function TeamSection({ account, canManage }: { account: AccountState; canManage:
           </Card>
         </div>
       )}
+      <Dialog
+        open={!!pendingRemove}
+        onOpenChange={(open) => {
+          if (!open && !removeMember.isPending) setPendingRemove(null);
+        }}
+      >
+        <DialogContent
+          title={pendingRemove?.userId === account.userId ? "Leave workspace?" : "Remove member?"}
+          description={
+            pendingRemove?.userId === account.userId
+              ? "You will lose access to this workspace. Your role cannot be restored without a new invitation."
+              : `Remove ${pendingRemove?.email ?? "this member"} from the workspace? They lose access immediately.`
+          }
+          busy={removeMember.isPending}
+        >
+          <DialogFooter className="-mx-5 -mb-4 mt-4">
+            <Button size="sm" variant="outline" disabled={removeMember.isPending} onClick={() => setPendingRemove(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              loading={removeMember.isPending}
+              loadingLabel={pendingRemove?.userId === account.userId ? "Leaving" : "Removing"}
+              onClick={() => pendingRemove && removeMember.mutate(pendingRemove)}
+            >
+              {pendingRemove?.userId === account.userId ? "Leave workspace" : "Remove member"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </SectionShell>
   );
 }
@@ -1446,8 +1656,10 @@ export function SettingsView({
         </Card>
       </SectionShell>
 
-      <SecuritySection />
+      <WorkspaceSection account={account} onAccountRefresh={onAccountRefresh} />
 
+      <SecuritySection />
+ 
       <BillingSection canPurchase={canPurchase} requestedPlan={checkoutParam} />
       <TeamSection account={account} canManage={canPurchase} />
       <AuditExportSection account={account} canManage={canPurchase} />

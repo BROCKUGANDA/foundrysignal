@@ -48,6 +48,8 @@ local-*
 dev.log
 dev.out.log
 test
+!src/app/api/v1/webhooks/*/test/
+!src/app/api/v1/webhooks/*/test/route.ts
 prompt
 
 server.log

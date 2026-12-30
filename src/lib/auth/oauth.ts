@@ -20,6 +20,7 @@ import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
 import { acceptInvitation } from "@/lib/domain/workspaces/invitations";
 import { slugifyWorkspace } from "@/lib/domain/shared/slug";
+import { ensurePlans } from "@/lib/domain/billing/plans";
 import { emailHash, hashPassword, createSession } from "./session";
 import { sha256 } from "./session";
 import { issueMfaChallenge } from "./mfa";
@@ -225,6 +226,7 @@ export async function completeOAuth(input: {
     );
   }
   if (!user) {
+    await ensurePlans().catch(() => undefined);
     const passwordHash = await hashPassword(randomBytes(32).toString("base64url"));
     const created = await db.$transaction(async (tx) => {
       const createdUser = await tx.user.create({
@@ -245,6 +247,18 @@ export async function completeOAuth(input: {
         },
       });
       await tx.membership.create({ data: { workspaceId: ws.id, userId: createdUser.id, role: "OWNER" } });
+      const trialPlan = await tx.plan.findUnique({ where: { code: "RESEARCHER" }, select: { id: true } });
+      if (trialPlan) {
+        await tx.subscription.create({
+          data: {
+            workspaceId: ws.id,
+            planId: trialPlan.id,
+            status: "TRIALING",
+            provider: "none",
+            currentPeriodEnd: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+          },
+        });
+      }
       return { user: createdUser, workspaceId: ws.id };
     });
     user = created.user;

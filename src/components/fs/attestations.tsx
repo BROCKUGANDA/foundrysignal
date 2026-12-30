@@ -42,10 +42,14 @@ interface AttestationRow {
   id: string;
   chain: string;
   network: string;
+  wallet: string;
   digest: string;
   kind: number;
   status: string;
   signature: string | null;
+  revocationStatus: string | null;
+  revocationSignature: string | null;
+  revokedAt: string | null;
   createdAt: string;
   explorerUrl: string | null;
   error: string | null;
@@ -80,7 +84,7 @@ function short(value: string): string {
 
 function statusTone(status: string): "success" | "warning" | "danger" | "neutral" {
   if (status === "CONFIRMED") return "success";
-  if (status === "FAILED" || status === "EXPIRED") return "danger";
+  if (status === "FAILED" || status === "EXPIRED" || status === "REVOKED") return "danger";
   if (status === "SUBMITTED" || status === "UNCERTAIN") return "warning";
   return "neutral";
 }
@@ -101,6 +105,8 @@ export function AttestationsCard() {
   const [uriHash, setUriHash] = React.useState("");
   const [last, setLast] = React.useState<SubmitResult | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [revokeTarget, setRevokeTarget] = React.useState<string | null>(null);
+  const [revokeBusy, setRevokeBusy] = React.useState<string | null>(null);
 
   const list = useQuery({
     queryKey: ["onchain-attestations"],
@@ -148,6 +154,37 @@ export function AttestationsCard() {
     onError: (err) => toast.error("Attestation failed", { description: errorMessage(err) }),
     onSettled: () => setBusy(false),
   });
+
+  const revoke = async (row: AttestationRow) => {
+    if (!wallet || !account) {
+      toast.error("Connect the attestation wallet first");
+      return;
+    }
+    if (account.address !== row.wallet) {
+      toast.error("Wrong wallet", { description: "Connect the wallet that created this attestation." });
+      return;
+    }
+    setRevokeBusy(row.id);
+    try {
+      const prepared = await api.post<PreparedAttestation & { network: string; attestationAddress: string }>(
+        `/api/v1/onchain/attestations/${row.id}/revoke`,
+        { wallet: account.address },
+      );
+      const signed = await signTransactionWithWallet(wallet, base64ToBytes(prepared.transaction), account);
+      const result = await api.post<SubmitResult>(`/api/v1/onchain/attestations/${row.id}/revoke/submit`, {
+        signedTransaction: bytesToBase64(signed),
+      });
+      setLast(result);
+      setRevokeTarget(null);
+      qc.invalidateQueries({ queryKey: ["onchain-attestations"] });
+      if (result.status === "CONFIRMED") toast.success("Attestation revoked onchain");
+      else toast.error("Revocation not confirmed", { description: result.error ?? result.status });
+    } catch (err) {
+      toast.error("Revocation failed", { description: errorMessage(err) });
+    } finally {
+      setRevokeBusy(null);
+    }
+  };
 
   return (
     <Card>
@@ -255,10 +292,35 @@ export function AttestationsCard() {
                     {new Date(row.createdAt).toLocaleString()} · {short(row.digest)}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={statusTone(row.status)} size="sm" dot>
                     {row.status}
                   </Badge>
+                  {row.status === "CONFIRMED" && row.revocationStatus !== "CONFIRMED" && (
+                    revokeTarget === row.id ? (
+                      <>
+                        <Button size="sm" variant="ghost" onClick={() => setRevokeTarget(null)} disabled={revokeBusy === row.id}>
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={revokeBusy === row.id}
+                          loadingLabel="Revoking"
+                          onClick={() => void revoke(row)}
+                        >
+                          Confirm revoke
+                        </Button>
+                      </>
+                    ) : (
+                      <Button size="sm" variant="ghost" onClick={() => setRevokeTarget(row.id)}>
+                        Revoke onchain
+                      </Button>
+                    )
+                  )}
+                  {row.revokedAt && (
+                    <span className="text-2xs text-ink-faint">revoked {new Date(row.revokedAt).toLocaleDateString()}</span>
+                  )}
                   {row.explorerUrl && (
                     <a href={row.explorerUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">
                       explorer

@@ -108,6 +108,8 @@ export function DossierView({
   const navigate = useApp((s) => s.navigate);
   const qc = useQueryClient();
   const [tab, setTab] = React.useState<TabKey>(isTabKey(tabProp) ? tabProp : "overview");
+  const [watchlistOpen, setWatchlistOpen] = React.useState(false);
+  const [newWatchlistName, setNewWatchlistName] = React.useState("");
   React.useEffect(() => {
     if (isTabKey(tabProp)) setTab(tabProp);
   }, [tabProp]);
@@ -147,6 +149,33 @@ export function DossierView({
       qc.invalidateQueries({ queryKey: ["watchlists"] });
     },
     onError: (error) => toast.apiError("Could not add to watchlist", error),
+  });
+
+  const removeFromWatchlist = useMutation({
+    mutationFn: (watchlistId: string) =>
+      api.del(`/api/v1/ventures/${slug}/watchlists`, { watchlistId }),
+    onSuccess: () => {
+      toast.success("Removed from watchlist");
+      qc.invalidateQueries({ queryKey: ["watchlists"] });
+    },
+    onError: (error) => toast.apiError("Could not remove from watchlist", error),
+  });
+
+  const createWatchlistAndAdd = useMutation({
+    mutationFn: async () => {
+      const created = await api.post<{ id: string; name: string }>("/api/v1/watchlists", { name: newWatchlistName.trim() });
+      if (dossier.data?.venture.id) {
+        await api.post(`/api/v1/watchlists/${created.id}/items`, { ventureId: dossier.data.venture.id });
+      }
+      return created;
+    },
+    onSuccess: (created) => {
+      setNewWatchlistName("");
+      setWatchlistOpen(false);
+      void qc.invalidateQueries({ queryKey: ["watchlists"] });
+      toast.success(`Added to "${created.name}"`);
+    },
+    onError: (error) => toast.apiError("Could not create watchlist", error),
   });
 
   if (dossier.isLoading) {
@@ -288,20 +317,10 @@ export function DossierView({
               />
               {canEdit ? (
                 <>
-                  {watchlists.data && watchlists.data.length > 0 ? (
-                    <Select
-                      aria-label="Add to watchlist"
-                      placeholder="Add to watchlist…"
-                      size="sm"
-                      className="w-44"
-                      value=""
-                      onValueChange={(id) => addToWatchlist.mutate(id)}
-                      options={watchlists.data.map((w) => ({
-                        value: w.id,
-                        label: `${w.name}${w.items.some((i) => i.ventureId === venture.id) ? " ✓" : ""}`,
-                      }))}
-                    />
-                  ) : null}
+                  <Button variant="outline" size="sm" onClick={() => setWatchlistOpen(true)}>
+                    <Glyph name="watchlist" size={11} />
+                    Watchlists
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"
@@ -321,6 +340,59 @@ export function DossierView({
           </div>
         </div>
       </header>
+
+      <Dialog open={watchlistOpen} onOpenChange={(open) => !open && !createWatchlistAndAdd.isPending && setWatchlistOpen(false)}>
+        <DialogContent title="Watchlists" description={`Add or remove ${venture.name} from your workspace watchlists.`}>
+          <div className="flex flex-col gap-3">
+            {(watchlists.data ?? []).length === 0 && (
+              <p className="text-xs text-ink-muted">No watchlists yet. Create one below and this venture is added immediately.</p>
+            )}
+            <ul className="flex flex-col gap-2">
+              {(watchlists.data ?? []).map((w) => {
+                const included = w.items.some((i) => i.ventureId === venture.id);
+                const busy = addToWatchlist.isPending || removeFromWatchlist.isPending;
+                return (
+                  <li key={w.id} className="flex items-center justify-between gap-2 rounded-md border border-[var(--fs-border)] px-3 py-2 text-xs">
+                    <span className="min-w-0 truncate text-ink">{w.name}</span>
+                    <Button
+                      size="sm"
+                      variant={included ? "ghost" : "outline"}
+                      loading={busy}
+                      onClick={() => (included ? removeFromWatchlist.mutate(w.id) : addToWatchlist.mutate(w.id))}
+                    >
+                      {included ? "Remove" : "Add"}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex flex-wrap items-end gap-2 border-t border-[var(--fs-border)] pt-3">
+              <Field id="dossier-new-watchlist" label="Create watchlist and add" className="min-w-48 flex-1">
+                {(props) => (
+                  <Input
+                    {...props}
+                    value={newWatchlistName}
+                    onChange={(e) => setNewWatchlistName(e.target.value)}
+                    placeholder="Watchlist name"
+                    maxLength={80}
+                  />
+                )}
+              </Field>
+              <Button
+                size="sm"
+                disabled={!newWatchlistName.trim() || createWatchlistAndAdd.isPending}
+                loading={createWatchlistAndAdd.isPending}
+                onClick={() => createWatchlistAndAdd.mutate()}
+              >
+                Create &amp; add
+              </Button>
+            </div>
+          </div>
+          <DialogFooter className="-mx-5 -mb-4 mt-4">
+            <Button size="sm" variant="outline" onClick={() => setWatchlistOpen(false)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* ── Tabs ───────────────────────────────────────────────────── */}
       <TabbedPanels<TabKey>
@@ -916,6 +988,11 @@ function EvidenceTab({
                     <span className="fs-data text-2xs text-ink-faint">ID {dispute.id}</span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{dispute.statement}</p>
+                  {dispute.resolution !== "OPEN" && (dispute.resolutionNote || dispute.resolvedAt) && (
+                    <p className="mt-1.5 rounded-md border border-[var(--fs-border)] bg-surface px-2 py-1.5 text-2xs text-ink-muted">
+                      Resolution{dispute.resolvedAt ? ` (${new Date(dispute.resolvedAt).toLocaleDateString()})` : ""}: {dispute.resolutionNote ?? "Recorded"}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
@@ -946,6 +1023,11 @@ function EvidenceTab({
                   <span className="fs-data text-2xs text-ink-faint">ID {dispute.id}</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{dispute.statement}</p>
+                {dispute.resolution !== "OPEN" && (dispute.resolutionNote || dispute.resolvedAt) && (
+                  <p className="mt-1.5 rounded-md border border-[var(--fs-border)] bg-surface px-2 py-1.5 text-2xs text-ink-muted">
+                    Resolution{dispute.resolvedAt ? ` (${new Date(dispute.resolvedAt).toLocaleDateString()})` : ""}: {dispute.resolutionNote ?? "Recorded"}
+                  </p>
+                )}
               </li>
             ))}
           </ul>
@@ -1383,14 +1465,28 @@ function ReportsTab({ dossier }: { dossier: Dossier }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="fs-label">Research reports ({dossier.research.length})</h2>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => navigate("research", { venture: dossier.venture.id })}
-        >
-          <Glyph name="research" size={13} />
-          Ask the analyst
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {dossier.research.filter((r) => r.report).length >= 2 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const latest = dossier.research.find((r) => r.report);
+                if (latest) navigate("research", { venture: dossier.venture.id, run: latest.id });
+              }}
+            >
+              Compare reports
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate("research", { venture: dossier.venture.id })}
+          >
+            <Glyph name="research" size={13} />
+            Ask the analyst
+          </Button>
+        </div>
       </div>
 
       {dossier.research.length === 0 ? (

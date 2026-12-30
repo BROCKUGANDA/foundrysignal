@@ -1,6 +1,7 @@
 // URL <-> section mapping. Every product view lives at a real, shareable,
 // refreshable URL. Unknown paths resolve to null and render the branded
 // NotFound view instead of the framework 404.
+import { safeNextPath } from "@/lib/contracts/redirect";
 
 export type Section =
   | "home" | "product" | "methodology" | "evidence-explainer" | "ecosystem" | "api"
@@ -168,6 +169,8 @@ export function pathToSection(pathname: string, search: string): RouteMatch | nu
         const value = qs.get(key);
         if (value) params[key] = value;
       }
+      const next = safeNextPath(qs.get("next"));
+      if (next) params.next = next;
     }
     if (section === "settings") {
       for (const key of ["checkout", "billing", "reference"] as const) {

@@ -17,6 +17,7 @@ import { ApiHttpError } from "@/lib/contracts/http";
 import { sendRenewalReminderEmail } from "./notifications";
 import {
   disablePaystackSubscriptionForLocal,
+  disableRemotePaystackSubscriptionForLocal,
   getPaystackConfig,
   syncPaystackSubscription,
   verifyAndSettleCheckout,
@@ -66,12 +67,39 @@ export async function runBillingSweep(ctx: JobHandlerContext): Promise<void> {
   // daily lifecycle chain.
   await scheduleNextSweep();
 
-  // 0. Before expiring Paystack rows, ask Paystack for the authoritative
+  // 0a. Cancellations scheduled at period end: finalize locally and make
+  // sure the remote subscription is disabled (the deferred job normally does
+  // this shortly before period end; this is the backstop).
+  const dueCanceled = await db.subscription.findMany({
+    where: {
+      provider: "paystack",
+      status: { in: ["ACTIVE", "TRIALING"] },
+      cancelAtPeriodEnd: true,
+      currentPeriodEnd: { lt: now },
+    },
+    orderBy: { updatedAt: "asc" },
+    take: 20,
+    select: { id: true },
+  });
+  for (const sub of dueCanceled) {
+    try {
+      await disableRemotePaystackSubscriptionForLocal(sub.id);
+    } catch (err) {
+      ctx.log("period-end remote disable failed", { subscriptionId: sub.id, error: String(err).slice(0, 200) });
+    }
+    await db.subscription.updateMany({
+      where: { id: sub.id, cancelAtPeriodEnd: true },
+      data: { status: "CANCELED", cancelAtPeriodEnd: false },
+    });
+  }
+
+  // 0b. Before expiring Paystack rows, ask Paystack for the authoritative
   // state. A delayed renewal webhook must not downgrade a paid workspace.
   const expiredPaystack = await db.subscription.findMany({
     where: {
       provider: "paystack",
       status: "ACTIVE",
+      cancelAtPeriodEnd: false,
       currentPeriodEnd: { lt: now },
     },
     orderBy: { updatedAt: "asc" },
@@ -88,7 +116,7 @@ export async function runBillingSweep(ctx: JobHandlerContext): Promise<void> {
 
   // 1. Expired active periods → PAST_DUE; expired trials → CANCELED.
   const expired = await db.subscription.updateMany({
-    where: { status: "ACTIVE", currentPeriodEnd: { lt: now } },
+    where: { status: "ACTIVE", cancelAtPeriodEnd: false, currentPeriodEnd: { lt: now } },
     data: { status: "PAST_DUE" },
   });
   const expiredTrials = await db.subscription.updateMany({
@@ -133,6 +161,7 @@ export async function runBillingSweep(ctx: JobHandlerContext): Promise<void> {
   ctx.log("billing sweep done", {
     expired: expired.count,
     expiredTrials: expiredTrials.count,
+    canceledAtPeriodEnd: dueCanceled.length,
     reminders,
     expiring: expiring.length,
   });
@@ -149,6 +178,19 @@ registerJob("billing_disable_subscription", async (ctx) => {
   if (!subscriptionId) {
     ctx.log("disable job missing subscriptionId");
     return;
+  }
+  const reason = typeof ctx.payload.reason === "string" ? ctx.payload.reason : "";
+  if (reason === "user-cancel") {
+    const sub = await db.subscription.findUnique({ where: { id: subscriptionId }, select: { cancelAtPeriodEnd: true, currentPeriodEnd: true, status: true } });
+    if (!sub || !sub.cancelAtPeriodEnd || !["ACTIVE", "TRIALING"].includes(sub.status)) {
+      ctx.log("deferred disable skipped — cancellation resumed or already inactive", { subscriptionId });
+      return;
+    }
+    if (sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() > Date.now()) {
+      await disableRemotePaystackSubscriptionForLocal(subscriptionId);
+      ctx.log("remote subscription disabled; paid access remains until period end", { subscriptionId });
+      return;
+    }
   }
   const ok = await disablePaystackSubscriptionForLocal(subscriptionId);
   ctx.log("subscription disable processed", { subscriptionId, ok });

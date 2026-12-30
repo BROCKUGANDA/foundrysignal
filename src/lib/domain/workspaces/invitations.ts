@@ -4,7 +4,7 @@
 // invited email hash — an invitation is never transferable.
 
 import { randomBytes } from "crypto";
-import type { Prisma } from "@prisma/client";
+import type { MembershipInvitation, Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { sha256, emailHash } from "@/lib/auth/session";
 import { ApiHttpError } from "@/lib/contracts/http";
@@ -169,9 +169,10 @@ export async function revokePendingInvitationsForEmail(
   return result.count;
 }
 
-export async function acceptInvitation(input: { userId: string; userEmailHash: string; sessionId: string; token: string }) {
-  const tokenHash = sha256(input.token);
-  const invitation = await db.membershipInvitation.findUnique({ where: { tokenHash } });
+async function completeAcceptance(
+  invitation: MembershipInvitation | null,
+  input: { userId: string; userEmailHash: string; sessionId: string },
+) {
   if (!invitation) {
     throw new ApiHttpError("NOT_FOUND", "Invitation not found or already used.", false);
   }
@@ -230,6 +231,23 @@ export async function acceptInvitation(input: { userId: string; userEmailHash: s
   });
 
   return { workspaceId: invitation.workspaceId, role: outcome.membership.role };
+}
+
+export async function acceptInvitation(input: { userId: string; userEmailHash: string; sessionId: string; token: string }) {
+  const tokenHash = sha256(input.token);
+  const invitation = await db.membershipInvitation.findUnique({ where: { tokenHash } });
+  return completeAcceptance(invitation, input);
+}
+
+/** Accepts an invitation by id for the signed-in invitee (in-app invitation flow). */
+export async function acceptInvitationById(input: {
+  invitationId: string;
+  userId: string;
+  userEmailHash: string;
+  sessionId: string;
+}) {
+  const invitation = await db.membershipInvitation.findUnique({ where: { id: input.invitationId } });
+  return completeAcceptance(invitation, input);
 }
 
 export async function revokeInvitation(input: { invitationId: string; workspaceId: string; actorId: string }) {

@@ -35,6 +35,13 @@ interface IssuerSubmission {
   createdAt: string;
 }
 
+interface OpenDispute {
+  id: string;
+  statement: string;
+  kind: string;
+  createdAt: string;
+}
+
 interface IssuerApplication {
   id: string;
   venture: { id: string; name: string | null; slug: string | null };
@@ -45,6 +52,7 @@ interface IssuerApplication {
   reviewNote: string | null;
   reviewedAt: string | null;
   createdAt: string;
+  openDisputes: OpenDispute[];
   submissions: IssuerSubmission[];
 }
 
@@ -59,7 +67,13 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   APPROVED: "success",
   REJECTED: "danger",
   REVOKED: "neutral",
+  WITHDRAWN: "neutral",
 };
+
+const UPDATE_KINDS = [
+  { value: "PROFILE_UPDATE", label: "Profile update" },
+  { value: "CORRECTION", label: "Correction" },
+];
 
 const CATEGORY_OPTIONS = ["DEFI", "INFRA", "DEVTOOLS", "PAYMENTS", "CONSUMER", "GAMING", "RWA", "OTHER"].map((v) => ({ value: v, label: v }));
 
@@ -77,6 +91,8 @@ export function IssuerPortalView() {
   const [editDescription, setEditDescription] = useState("");
   const [editWebsite, setEditWebsite] = useState("");
   const [editCategory, setEditCategory] = useState("");
+  const [editLogoUrl, setEditLogoUrl] = useState("");
+  const [editKind, setEditKind] = useState("PROFILE_UPDATE");
   const [editMessage, setEditMessage] = useState("");
   const [responseDispute, setResponseDispute] = useState("");
   const [responseText, setResponseText] = useState("");
@@ -102,11 +118,20 @@ export function IssuerPortalView() {
     mutationFn: (payload: { appId: string; body: Record<string, unknown> }) => api.post(`/api/v1/issuer/applications/${payload.appId}/submissions`, payload.body),
     onSuccess: () => {
       toast.success("Submission queued for review");
-      setEditName(""); setEditTagline(""); setEditDescription(""); setEditWebsite(""); setEditCategory(""); setEditMessage("");
+      setEditName(""); setEditTagline(""); setEditDescription(""); setEditWebsite(""); setEditCategory(""); setEditLogoUrl(""); setEditKind("PROFILE_UPDATE"); setEditMessage("");
       setResponseDispute(""); setResponseText("");
       void qc.invalidateQueries({ queryKey: ["issuer-applications"] });
     },
     onError: (e) => toast.apiError("Submission not accepted", e),
+  });
+
+  const withdraw = useMutation({
+    mutationFn: (id: string) => api.del(`/api/v1/issuer/applications/${id}`),
+    onSuccess: () => {
+      toast.success("Application withdrawn");
+      void qc.invalidateQueries({ queryKey: ["issuer-applications"] });
+    },
+    onError: (e) => toast.apiError("Application not withdrawn", e),
   });
 
   const ventureOptions = (ventures.data ?? []).map((v) => ({ value: v.id, label: v.name }));
@@ -118,6 +143,7 @@ export function IssuerPortalView() {
     if (editDescription) fields.description = editDescription;
     if (editWebsite) fields.website = editWebsite;
     if (editCategory) fields.category = editCategory;
+    if (editLogoUrl) fields.logoUrl = editLogoUrl;
     return fields;
   };
 
@@ -174,6 +200,18 @@ export function IssuerPortalView() {
                   <Badge tone={STATUS_TONE[app.status] ?? "neutral"} dot>{app.status.toLowerCase()}</Badge>
                 </div>
                 {app.reviewNote && <p className="text-2xs text-ink-muted">Reviewer: {app.reviewNote}</p>}
+                {app.status === "PENDING" && (
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={withdraw.isPending && withdraw.variables === app.id}
+                      onClick={() => withdraw.mutate(app.id)}
+                    >
+                      Withdraw application
+                    </Button>
+                  </div>
+                )}
 
                 {app.status === "APPROVED" && (
                   <div className="flex flex-col gap-3 border-t border-[var(--fs-border)] pt-3">
@@ -183,9 +221,11 @@ export function IssuerPortalView() {
                     {activeApp === app.id && (
                       <div className="flex flex-col gap-3">
                         <div className="grid gap-2 sm:grid-cols-2">
+                          <Select options={UPDATE_KINDS} value={editKind} onValueChange={setEditKind} aria-label="Update kind" />
                           <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="New name" aria-label="New name" maxLength={120} />
                           <Input value={editTagline} onChange={(e) => setEditTagline(e.target.value)} placeholder="Tagline" aria-label="Tagline" maxLength={200} />
                           <Input value={editWebsite} onChange={(e) => setEditWebsite(e.target.value)} placeholder="https://official-site" aria-label="Website" />
+                          <Input value={editLogoUrl} onChange={(e) => setEditLogoUrl(e.target.value)} placeholder="https://official-site/logo.png" aria-label="Logo URL" />
                           <Select options={CATEGORY_OPTIONS} value={editCategory} onValueChange={setEditCategory} placeholder="Category" aria-label="Category" />
                         </div>
                         <Input value={editDescription} onChange={(e) => setEditDescription(e.target.value)} placeholder="Description" aria-label="Description" maxLength={2000} />
@@ -194,26 +234,37 @@ export function IssuerPortalView() {
                           size="sm"
                           disabled={Object.keys(profileFields()).length === 0}
                           loading={submit.isPending}
-                          onClick={() => submit.mutate({ appId: app.id, body: { kind: "PROFILE_UPDATE", fields: profileFields(), message: editMessage || undefined } })}
+                          onClick={() => submit.mutate({ appId: app.id, body: { kind: editKind, fields: profileFields(), message: editMessage || undefined } })}
                         >
                           Submit for review
                         </Button>
 
                         <div className="flex flex-col gap-2 border-t border-[var(--fs-border)] pt-3">
-                          <p className="text-2xs text-ink-muted">Respond to an open dispute (the dispute id is shown on its dossier record).</p>
-                          <div className="flex flex-wrap gap-2">
-                            <Input value={responseDispute} onChange={(e) => setResponseDispute(e.target.value)} placeholder="Dispute id" aria-label="Dispute id" className="max-w-xs" />
-                            <Input value={responseText} onChange={(e) => setResponseText(e.target.value)} placeholder="Your response" aria-label="Response" className="max-w-sm" />
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={!responseDispute || !responseText}
-                              loading={submit.isPending}
-                              onClick={() => submit.mutate({ appId: app.id, body: { kind: "RESPONSE", disputeId: responseDispute, message: responseText, fields: {} } })}
-                            >
-                              Respond
-                            </Button>
-                          </div>
+                          <p className="text-2xs text-ink-muted">Respond to an open dispute on this venture.</p>
+                          {app.openDisputes.length === 0 ? (
+                            <p className="text-2xs text-ink-faint">No open disputes for this venture.</p>
+                          ) : (
+                            <div className="flex flex-wrap items-start gap-2">
+                              <Select
+                                value={responseDispute}
+                                onValueChange={setResponseDispute}
+                                options={app.openDisputes.map((d) => ({ value: d.id, label: `${d.kind}: ${d.statement.slice(0, 70)}` }))}
+                                placeholder="Select an open dispute"
+                                aria-label="Dispute"
+                                className="max-w-xs"
+                              />
+                              <Input value={responseText} onChange={(e) => setResponseText(e.target.value)} placeholder="Your response" aria-label="Response" className="max-w-sm" maxLength={2000} />
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!responseDispute || !responseText.trim()}
+                                loading={submit.isPending}
+                                onClick={() => submit.mutate({ appId: app.id, body: { kind: "RESPONSE", disputeId: responseDispute, message: responseText.trim(), fields: {} } })}
+                              >
+                                Respond
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -224,10 +275,15 @@ export function IssuerPortalView() {
                   <ul className="flex flex-col gap-1.5 border-t border-[var(--fs-border)] pt-3">
                     {app.submissions.map((s) => (
                       <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 text-2xs">
-                        <span className="text-ink-muted">
+                        <span className="min-w-0 text-ink-muted">
                           {s.kind.replace("_", " ").toLowerCase()}
                           {Object.keys(s.fields).length > 0 && <span className="fs-data text-ink-faint"> · {Object.keys(s.fields).join(", ")}</span>}
                           {s.message && <span className="text-ink-faint"> · “{s.message.slice(0, 80)}”</span>}
+                          {s.reviewNote && (
+                            <span className="block text-ink-faint">
+                              Reviewer{s.reviewedAt ? ` (${new Date(s.reviewedAt).toLocaleDateString()})` : ""}: {s.reviewNote}
+                            </span>
+                          )}
                         </span>
                         <Badge tone={STATUS_TONE[s.status] ?? "neutral"}>{s.status.toLowerCase()}</Badge>
                       </li>

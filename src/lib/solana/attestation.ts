@@ -569,6 +569,328 @@ export async function submitAttestation(
   return resultFor(outcome.status, signature, outcome.error);
 }
 
+const SAS_EVENT_AUTHORITY = "DzSpKpST2TSyrxokMXchFz3G2yn5WEGoxzpGEUDjCX4g";
+
+/** CloseAttestation (SAS instruction 7): closes the attestation PDA and emits
+ * a close event. Only the credential authority (the wallet that created the
+ * attestation) may revoke it. */
+export function encodeCloseAttestationData(): Uint8Array {
+  return Uint8Array.from(sasDiscriminator("closeAttestation"));
+}
+
+export function compileCloseAttestationTransaction(input: {
+  wallet: string;
+  programId: string;
+  credential: string;
+  attestationAddress: string;
+  lifetime: Parameters<typeof setTransactionMessageLifetimeUsingBlockhash>[0];
+}): string {
+  const instruction = {
+    programAddress: address(input.programId),
+    accounts: [
+      { address: address(input.wallet), role: AccountRole.WRITABLE_SIGNER },
+      { address: address(input.wallet), role: AccountRole.READONLY_SIGNER },
+      { address: address(input.credential), role: AccountRole.READONLY },
+      { address: address(input.attestationAddress), role: AccountRole.WRITABLE },
+      { address: address(SAS_EVENT_AUTHORITY), role: AccountRole.READONLY },
+      { address: address(SYSTEM_PROGRAM), role: AccountRole.READONLY },
+      { address: address(input.programId), role: AccountRole.READONLY },
+    ],
+    data: encodeCloseAttestationData(),
+  };
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayer(address(input.wallet), m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(input.lifetime, m),
+    (m) => appendTransactionMessageInstruction(instruction, m),
+  );
+  return getBase64EncodedWireTransaction(compileTransaction(message));
+}
+
+export function assertCloseAttestationMatches(
+  signedTransaction: string,
+  record: {
+    wallet: string;
+    programId: string | null;
+    attestationAddress: string | null;
+    credential?: string | null;
+  },
+  credentialOverride?: string,
+): void {
+  if (!record.programId || !record.attestationAddress) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "This attestation has no program or address.", false);
+  }
+  const credential = record.credential ?? credentialOverride;
+  if (!credential) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "The attestation credential is not configured.", false);
+  }
+  const wire = decodeWireTransaction(signedTransaction);
+  if (wire.feePayer !== record.wallet) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed transaction was not paid by the attestation wallet.", false);
+  }
+  const instruction = assertSingleInstruction(wire, "An attestation revocation");
+  if (instruction.program !== record.programId) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed transaction does not invoke the attestation program.", false);
+  }
+  const expected = [
+    record.wallet,
+    record.wallet,
+    credential,
+    record.attestationAddress,
+    SAS_EVENT_AUTHORITY,
+    SYSTEM_PROGRAM,
+    record.programId,
+  ];
+  if (
+    instruction.accounts.length !== expected.length ||
+    instruction.accounts.some((account, index) => account !== expected[index])
+  ) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed transaction does not close the prepared attestation account.", false);
+  }
+  if (!bytesEqual(instruction.data, encodeCloseAttestationData())) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed transaction is not a closeAttestation instruction.", false);
+  }
+}
+
+export interface PreparedAttestationRevocation {
+  id: string;
+  network: SolanaNetwork;
+  transaction: string;
+  blockhash: string;
+  lastValidBlockHeight: string;
+  attestationAddress: string;
+  wallet: string;
+  credential: string;
+  explorerBase: string;
+}
+
+export async function prepareAttestationRevocation(input: {
+  userId: string;
+  id: string;
+  wallet: string;
+}): Promise<PreparedAttestationRevocation> {
+  if (!isValidSolanaAddress(input.wallet)) {
+    throw new ApiHttpError("VALIDATION_FAILED", "A valid Solana wallet address is required.", false);
+  }
+  const record = await db.onchainAttestation.findFirst({
+    where: { id: input.id, userId: input.userId, chain: "SOLANA" },
+  });
+  if (!record) throw new ApiHttpError("NOT_FOUND", "Attestation not found for this account.", false);
+  if (record.status !== "CONFIRMED") {
+    throw new ApiHttpError("CONFLICT", `Only a confirmed attestation can be revoked (status ${record.status}).`, false);
+  }
+  if (record.revokedAt || record.revocationStatus === "CONFIRMED") {
+    throw new ApiHttpError("CONFLICT", "This attestation has already been revoked.", false);
+  }
+  if (record.revocationStatus === "SUBMITTED" && record.revocationSignature) {
+    throw new ApiHttpError("CONFLICT", "A revocation transaction is already submitted; retry confirmation instead.", false);
+  }
+  if (record.wallet !== input.wallet) {
+    throw new ApiHttpError("FORBIDDEN", "Only the wallet that created the attestation can revoke it.", false);
+  }
+  if (!record.programId || !record.attestationAddress) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "This attestation has no onchain program or address.", false);
+  }
+  const config = attestationConfig();
+  if (!config.configured || !config.credential) {
+    throw new ApiHttpError(
+      "CONFIGURATION_REQUIRED",
+      `The attestation service is not configured. Set ${config.missingEnv.join(", ")}.`,
+      false,
+      { requiredEnv: config.missingEnv },
+    );
+  }
+  const profile = networkProfile(record.network as SolanaNetwork);
+  const rpc = createSolanaRpc(profile.rpcUrl);
+  let latest;
+  try {
+    latest = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
+  } catch (err) {
+    throw new ApiHttpError(
+      "PROVIDER_UNAVAILABLE",
+      `The ${profile.label} RPC could not provide a blockhash: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+  const transaction = compileCloseAttestationTransaction({
+    wallet: record.wallet,
+    programId: record.programId,
+    credential: config.credential,
+    attestationAddress: record.attestationAddress,
+    lifetime: latest.value,
+  });
+  await db.onchainAttestation.updateMany({
+    where: { id: record.id, userId: input.userId, status: "CONFIRMED", revocationStatus: { not: "SUBMITTED" } },
+    data: {
+      revocationStatus: "PREPARED",
+      revocationBlockhash: String(latest.value.blockhash),
+      revocationLastValidBlockHeight: latest.value.lastValidBlockHeight,
+      revocationError: null,
+    },
+  });
+  return {
+    id: record.id,
+    network: record.network as SolanaNetwork,
+    transaction,
+    blockhash: String(latest.value.blockhash),
+    lastValidBlockHeight: String(latest.value.lastValidBlockHeight),
+    attestationAddress: record.attestationAddress,
+    wallet: record.wallet,
+    credential: config.credential,
+    explorerBase: "https://explorer.solana.com/tx/",
+  };
+}
+
+export interface AttestationRevocationResult {
+  id: string;
+  status: string;
+  signature: string | null;
+  explorerUrl: string | null;
+  error: string | null;
+}
+
+export async function submitAttestationRevocation(
+  input: { userId: string; id: string; signedTransaction: string },
+  deps?: AttestationSubmitDeps,
+): Promise<AttestationRevocationResult> {
+  const record = await db.onchainAttestation.findFirst({
+    where: { id: input.id, userId: input.userId, chain: "SOLANA" },
+  });
+  if (!record) throw new ApiHttpError("NOT_FOUND", "Attestation not found for this account.", false);
+  if (record.status === "REVOKED" || record.revocationStatus === "CONFIRMED" || record.revokedAt) {
+    return {
+      id: record.id,
+      status: "CONFIRMED",
+      signature: record.revocationSignature,
+      explorerUrl: record.revocationSignature
+        ? explorerTxUrl(record.network as SolanaNetwork, record.revocationSignature)
+        : null,
+      error: null,
+    };
+  }
+  if (record.status !== "CONFIRMED") {
+    throw new ApiHttpError("CONFLICT", `Only a confirmed attestation can be revoked (status ${record.status}).`, false);
+  }
+  const config = attestationConfig();
+  if (!config.configured || !config.credential) {
+    throw new ApiHttpError(
+      "CONFIGURATION_REQUIRED",
+      `The attestation service is not configured. Set ${config.missingEnv.join(", ")}.`,
+      false,
+      { requiredEnv: config.missingEnv },
+    );
+  }
+  if (!record.programId || !record.attestationAddress) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "This attestation has no onchain program or address.", false);
+  }
+  const profile = networkProfile(record.network as SolanaNetwork);
+  const confirm = deps?.confirm ?? ((url: string, sig: string, height?: bigint) => confirmSignature(url, sig, height));
+  const send = deps?.sendTransaction ?? sendRawSolanaTransaction;
+  const resultFor = (status: string, signature: string | null, error: string | null): AttestationRevocationResult => ({
+    id: record.id,
+    status,
+    signature,
+    explorerUrl: signature ? explorerTxUrl(profile.network, signature) : null,
+    error,
+  });
+
+  if (record.revocationSignature) {
+    const outcome = await confirm(
+      profile.rpcUrl,
+      record.revocationSignature,
+      record.revocationLastValidBlockHeight ?? undefined,
+    );
+    await db.onchainAttestation.updateMany({
+      where: { id: record.id, revocationSignature: record.revocationSignature },
+      data: {
+        revocationStatus: outcome.status,
+        revocationError: outcome.error,
+        ...(outcome.status === "CONFIRMED" ? { status: "REVOKED", revokedAt: new Date() } : {}),
+      },
+    });
+    return resultFor(outcome.status, record.revocationSignature, outcome.error);
+  }
+
+  if (record.revocationStatus !== "PREPARED") {
+    throw new ApiHttpError("CONFLICT", "Prepare a revocation transaction before submitting it.", false);
+  }
+  const decoded = decodeWireTransaction(input.signedTransaction);
+  if (!decoded.signature) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The signed revocation transaction is missing a signature.", false);
+  }
+  assertCloseAttestationMatches(input.signedTransaction, record, config.credential);
+  const signature = decoded.signature;
+  const claim = await db.onchainAttestation.updateMany({
+    where: {
+      id: record.id,
+      userId: input.userId,
+      chain: "SOLANA",
+      status: "CONFIRMED",
+      revocationSignature: null,
+      revocationStatus: "PREPARED",
+    },
+    data: { revocationStatus: "SUBMITTED", revocationSignature: signature, revocationError: null },
+  });
+  if (claim.count !== 1) {
+    const latest = await db.onchainAttestation.findUnique({ where: { id: record.id } });
+    if (!latest) throw new ApiHttpError("NOT_FOUND", "Attestation not found for this account.", false);
+    if (latest.revocationSignature) {
+      const outcome = await confirm(
+        profile.rpcUrl,
+        latest.revocationSignature,
+        latest.revocationLastValidBlockHeight ?? undefined,
+      );
+      await db.onchainAttestation.updateMany({
+        where: { id: latest.id, revocationSignature: latest.revocationSignature },
+        data: {
+          revocationStatus: outcome.status,
+          revocationError: outcome.error,
+          ...(outcome.status === "CONFIRMED" ? { status: "REVOKED", revokedAt: new Date() } : {}),
+        },
+      });
+      return resultFor(outcome.status, latest.revocationSignature, outcome.error);
+    }
+    return resultFor(latest.revocationStatus ?? "CONFLICT", null, latest.revocationError);
+  }
+
+  try {
+    await send(profile.rpcUrl, input.signedTransaction);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (isAmbiguousSolanaSendError(message)) {
+      await db.onchainAttestation.updateMany({
+        where: { id: record.id, revocationSignature: signature },
+        data: { revocationStatus: "SUBMITTED", revocationError: message },
+      });
+      throw new ApiHttpError(
+        "PROVIDER_UNAVAILABLE",
+        `The ${profile.label} RPC outcome is uncertain: ${message}. Retry to check confirmation.`,
+        true,
+      );
+    }
+    await db.onchainAttestation.updateMany({
+      where: { id: record.id, revocationSignature: signature },
+      data: { revocationStatus: "FAILED", revocationError: message },
+    });
+    throw new ApiHttpError("PROVIDER_UNAVAILABLE", `The ${profile.label} RPC rejected the revocation: ${message}`, true);
+  }
+
+  const outcome = await confirm(
+    profile.rpcUrl,
+    signature,
+    record.revocationLastValidBlockHeight ?? undefined,
+  );
+  await db.onchainAttestation.updateMany({
+    where: { id: record.id, revocationSignature: signature },
+    data: {
+      revocationStatus: outcome.status,
+      revocationError: outcome.error,
+      ...(outcome.status === "CONFIRMED" ? { status: "REVOKED", revokedAt: new Date() } : {}),
+    },
+  });
+  return resultFor(outcome.status, signature, outcome.error);
+}
+
 export interface AttestationRow {
   id: string;
   chain: string;
@@ -582,6 +904,9 @@ export interface AttestationRow {
   signature: string | null;
   status: string;
   error: string | null;
+  revocationStatus: string | null;
+  revocationSignature: string | null;
+  revokedAt: string | null;
   createdAt: string;
   explorerUrl: string | null;
 }
@@ -605,6 +930,9 @@ export async function listAttestations(userId: string, limit = 20): Promise<Atte
     signature: row.signature,
     status: row.status,
     error: row.error,
+    revocationStatus: row.revocationStatus,
+    revocationSignature: row.revocationSignature,
+    revokedAt: row.revokedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     explorerUrl: row.signature
       ? explorerTxUrl(row.network as SolanaNetwork, row.signature)

@@ -166,7 +166,7 @@ export type Dossier = {
   onchainObservations: Array<{ id: string; kind: string; payload: Record<string, unknown>; slot: string | null; dataSources: string[]; observationTime: string; providerLimitations: string | null }>;
   marketSnapshots: Array<{ id: string; priceUsd: number | null; liquidityUsd: number | null; priceChange24h: number | null; provider: string; asOf: string }>;
   history: Array<{ kind: string; summary: string; observedAt: string }>;
-  disputes: Array<{ id: string; kind: string; statement: string; resolution: string; createdAt: string }>;
+  disputes: Array<{ id: string; kind: string; statement: string; resolution: string; resolutionNote?: string | null; resolvedAt?: string | null; createdAt: string }>;
   evidenceCount: number;
   research: Array<{ id: string; question: string; status: string; createdAt: string; report: { id: string; title: string; validationStatus: string } | null }>;
 };

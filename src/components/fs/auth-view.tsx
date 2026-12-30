@@ -12,6 +12,7 @@ import { WalletSignInPanel } from "@/components/fs/wallet-auth";
 import { api, ApiClientError, type AccountState, type Capabilities } from "@/lib/client/api";
 import { USER_TYPES, USER_TYPE_LABELS } from "@/lib/contracts/api";
 import { TERMS_VERSION } from "@/lib/contracts/terms";
+import { safeNextPath } from "@/lib/contracts/redirect";
 
 type Mode = "register" | "login" | "mfa" | "reset" | "request-reset";
 
@@ -33,6 +34,7 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
   const inviteToken = params.invite;
   const resetToken = params.reset;
   const verifyToken = params.verify;
+  const nextPath = safeNextPath(params.next);
   const [mode, setMode] = useState<Mode>(
     resetToken || params.mode === "reset"
       ? "reset"
@@ -145,6 +147,14 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
       const msg = err instanceof ApiClientError ? err.message : "The invitation could not be accepted.";
       toast.error(msg);
     }
+  };
+
+  const authStartQuery = () => {
+    const search = new URLSearchParams();
+    if (inviteToken) search.set("invite", inviteToken);
+    if (nextPath) search.set("next", nextPath);
+    const qs = search.toString();
+    return qs ? `?${qs}` : "";
   };
 
   const submitCredentials = async (): Promise<CredentialsResult> => {
@@ -526,8 +536,7 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
                         variant="outline"
                         className="w-full"
                         onClick={() => {
-                          const invite = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : "";
-                          window.location.assign(`/api/v1/auth/sso/start${invite}`);
+                          window.location.assign(`/api/v1/auth/sso/start${authStartQuery()}`);
                         }}
                       >
                         Single sign-on (SSO)
@@ -540,8 +549,7 @@ export function AuthView({ onAuthenticated }: { onAuthenticated: (account: Accou
                         variant="outline"
                         className="w-full"
                         onClick={() => {
-                          const invite = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : "";
-                          window.location.assign(`/api/v1/auth/oauth/${provider.toLowerCase()}/start${invite}`);
+                          window.location.assign(`/api/v1/auth/oauth/${provider.toLowerCase()}/start${authStartQuery()}`);
                         }}
                       >
                         {provider === "GITHUB" ? "GitHub" : "Google"}

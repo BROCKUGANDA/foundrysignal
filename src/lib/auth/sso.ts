@@ -14,7 +14,10 @@
  *    SSO_DEFAULT_ROLE (default ANALYST, never OWNER unless configured so).
  *  - Enrolled TOTP accounts still get a step-up challenge and no session.
  */
-import { createPublicKey, randomBytes, verify as cryptoVerify } from "node:crypto";
+import { createPublicKey, randomBytes, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
+import { DOMParser, type Document as XmlDocument, type Element as XmlElement, type Node as XmlNode } from "@xmldom/xmldom";
+import { SignedXml } from "xml-crypto";
 import { db } from "@/lib/db";
 import { ApiHttpError } from "@/lib/contracts/http";
 import { recordAudit } from "@/lib/domain/shared/audit";
@@ -29,17 +32,110 @@ import { issueMfaChallenge } from "./mfa";
 type FetchImpl = typeof globalThis.fetch;
 
 export const SSO_PROVIDER = "SSO";
+export const SAML_PROVIDER = "SAML";
+export type SsoProtocol = "OIDC" | "SAML";
 const STATE_TTL_MS = 10 * 60 * 1000;
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 const WORKSPACE_ROLES = ["OWNER", "ADMIN", "ANALYST", "VIEWER"] as const;
 
-export function ssoConfigured(): boolean {
+export function oidcConfigured(): boolean {
   return Boolean(process.env.SSO_ISSUER_URL && process.env.SSO_CLIENT_ID && process.env.SSO_CLIENT_SECRET);
 }
 
+export function samlConfigured(): boolean {
+  return Boolean(process.env.SAML_ENTRYPOINT_URL && process.env.SAML_IDP_CERT && process.env.SAML_ISSUER);
+}
+
+/** Configured SSO protocol. `SSO_PROTOCOL=saml|oidc` disambiguates when both are set. */
+export function ssoProtocol(preferred?: SsoProtocol): SsoProtocol | null {
+  const forced = (preferred ?? process.env.SSO_PROTOCOL ?? "").trim().toUpperCase();
+  if (forced === "SAML") return samlConfigured() ? "SAML" : null;
+  if (forced === "OIDC") return oidcConfigured() ? "OIDC" : null;
+  if (oidcConfigured()) return "OIDC";
+  if (samlConfigured()) return "SAML";
+  return null;
+}
+
+export function ssoConfigured(): boolean {
+  return ssoProtocol() !== null;
+}
+
+export interface SamlConfig {
+  entryPoint: string;
+  issuer: string;
+  idpCert: string;
+  spEntityId: string;
+  acsUrl: string;
+  privateKey: string | null;
+  signatureAlgorithm: string;
+  digestAlgorithm: string;
+}
+
+function normalizeCert(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.includes("-----BEGIN ")) return trimmed;
+  return `-----BEGIN CERTIFICATE-----\n${trimmed.replace(/\s+/g, "").match(/.{1,64}/g)?.join("\n") ?? trimmed}\n-----END CERTIFICATE-----`;
+}
+
+export function samlConfig(): SamlConfig {
+  if (!samlConfigured()) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "SAML SSO is not configured.", false, {
+      requiredEnv: ["SAML_ENTRYPOINT_URL", "SAML_ISSUER", "SAML_IDP_CERT"],
+    });
+  }
+  return {
+    entryPoint: process.env.SAML_ENTRYPOINT_URL!.trim(),
+    issuer: process.env.SAML_ISSUER!.trim(),
+    idpCert: normalizeCert(process.env.SAML_IDP_CERT!),
+    spEntityId: process.env.SAML_SP_ENTITY_ID?.trim() || `${siteUrl()}/api/v1/auth/sso`,
+    acsUrl: `${siteUrl()}/api/v1/auth/sso/callback`,
+    privateKey: process.env.SAML_SP_PRIVATE_KEY?.trim() || null,
+    signatureAlgorithm: process.env.SAML_SIGNATURE_ALGORITHM?.trim() || "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+    digestAlgorithm: process.env.SAML_DIGEST_ALGORITHM?.trim() || "http://www.w3.org/2001/04/xmlenc#sha256",
+  };
+}
+
+function escapeXml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+
+function buildAuthnRequest(config: SamlConfig, requestId: string): string {
+  const instant = new Date().toISOString();
+  return `<?xml version="1.0" encoding="UTF-8"?><samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="${requestId}" Version="2.0" IssueInstant="${instant}" Destination="${escapeXml(config.entryPoint)}" AssertionConsumerServiceURL="${escapeXml(config.acsUrl)}" ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"><saml:Issuer>${escapeXml(config.spEntityId)}</saml:Issuer><samlp:NameIDPolicy Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress" AllowCreate="true"/></samlp:AuthnRequest>`;
+}
+
+function signSamlRedirectQuery(query: string, config: SamlConfig): string {
+  if (!config.privateKey) return query;
+  const sigAlg = `SigAlg=${encodeURIComponent(config.signatureAlgorithm)}`;
+  const payload = `${query}&${sigAlg}`;
+  const signature = cryptoSign("RSA-SHA256", Buffer.from(payload), config.privateKey).toString("base64");
+  return `${payload}&Signature=${encodeURIComponent(signature)}`;
+}
+
+async function startSaml(inviteToken?: string): Promise<{ url: string; state: string; protocol: SsoProtocol }> {
+  const config = samlConfig();
+  const state = randomBytes(32).toString("base64url");
+  const requestId = `_${randomBytes(16).toString("hex")}`;
+  await db.oAuthState.create({
+    data: {
+      stateHash: sha256(state),
+      provider: SAML_PROVIDER,
+      codeVerifier: requestId,
+      nonce: requestId,
+      inviteToken: inviteToken || null,
+      expires: new Date(Date.now() + STATE_TTL_MS),
+    },
+  });
+  const request = buildAuthnRequest(config, requestId);
+  const deflated = deflateRawSync(Buffer.from(request, "utf8")).toString("base64");
+  const baseQuery = `SAMLRequest=${encodeURIComponent(deflated)}&RelayState=${encodeURIComponent(state)}`;
+  const query = signSamlRedirectQuery(baseQuery, config);
+  return { url: `${config.entryPoint}?${query}`, state, protocol: "SAML" };
+}
+
 function ssoConfig() {
-  if (!ssoConfigured()) {
-    throw new ApiHttpError("CONFIGURATION_REQUIRED", "SSO is not configured.", false, {
+  if (!oidcConfigured()) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "OIDC SSO is not configured.", false, {
       requiredEnv: ["SSO_ISSUER_URL", "SSO_CLIENT_ID", "SSO_CLIENT_SECRET"],
     });
   }
@@ -100,7 +196,17 @@ export async function discoverSso(fetchImpl: FetchImpl, issuer: string): Promise
   return data;
 }
 
-export async function startSso(input: { inviteToken?: string; fetchImpl?: FetchImpl } = {}): Promise<{ url: string; state: string }> {
+export async function startSso(input: { inviteToken?: string; fetchImpl?: FetchImpl; protocol?: SsoProtocol } = {}): Promise<{ url: string; state: string; protocol: SsoProtocol }> {
+  const protocol = input.protocol ?? ssoProtocol();
+  if (!protocol) {
+    throw new ApiHttpError("CONFIGURATION_REQUIRED", "SSO is not configured.", false, {
+      requiredEnv: [
+        ...(oidcConfigured() ? [] : ["SSO_ISSUER_URL", "SSO_CLIENT_ID", "SSO_CLIENT_SECRET"]),
+        ...(samlConfigured() ? [] : ["SAML_ENTRYPOINT_URL", "SAML_ISSUER", "SAML_IDP_CERT"]),
+      ],
+    });
+  }
+  if (protocol === "SAML") return startSaml(input.inviteToken);
   const { issuer, clientId } = ssoConfig();
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const discovery = await discoverSso(fetchImpl, issuer);
@@ -127,7 +233,7 @@ export async function startSso(input: { inviteToken?: string; fetchImpl?: FetchI
     code_challenge: pkceChallenge(verifier),
     code_challenge_method: "S256",
   });
-  return { url: `${discovery.authorization_endpoint}?${query.toString()}`, state };
+  return { url: `${discovery.authorization_endpoint}?${query.toString()}`, state, protocol: "OIDC" };
 }
 
 interface DecodedJwt {
@@ -293,6 +399,31 @@ export async function completeSso(input: {
   if (!email || !emailVerified) {
     throw new ApiHttpError("VALIDATION_FAILED", "The SSO identity has no verified email address.", false);
   }
+  return completeSsoIdentity({
+    email,
+    inviteToken: state.inviteToken ?? null,
+    ip: input.ip,
+    issuer: discovery.issuer,
+  });
+}
+
+interface SsoIdentityResult {
+  userId: string;
+  workspaceId: string | null;
+  isNew: boolean;
+  mfaRequired: boolean;
+  challenge: string | null;
+  inviteToken: string | null;
+}
+
+/** Shared post-verification sign-in/provisioning for every SSO protocol. */
+async function completeSsoIdentity(input: {
+  email: string;
+  inviteToken: string | null;
+  ip: string;
+  issuer: string;
+}): Promise<SsoIdentityResult> {
+  const { email, inviteToken, ip, issuer } = input;
   const domain = email.split("@")[1] ?? "";
   const allowed = allowedDomains();
   if (allowed.length > 0 && !allowed.includes(domain)) {
@@ -392,7 +523,7 @@ export async function completeSso(input: {
       targetType: "USER",
       targetId: user.id,
       summary: "SSO sign-in requires second factor",
-      metadata: { ip: input.ip, issuer: discovery.issuer },
+      metadata: { ip: ip, issuer: issuer },
     });
     return {
       userId: user.id,
@@ -400,15 +531,15 @@ export async function completeSso(input: {
       isNew,
       mfaRequired: true,
       challenge,
-      inviteToken: state.inviteToken ?? null,
+      inviteToken: inviteToken,
     };
   }
 
   const session = await createSession(user.id, targetWorkspaceId ?? undefined);
 
-  if (state.inviteToken) {
+  if (inviteToken) {
     try {
-      await acceptInvitation({ userId: user.id, userEmailHash: user.emailHash, sessionId: session.sessionId, token: state.inviteToken });
+      await acceptInvitation({ userId: user.id, userEmailHash: user.emailHash, sessionId: session.sessionId, token: inviteToken });
     } catch {
       console.info(JSON.stringify({ level: "info", component: "sso", message: "invitation acceptance failed after sign-in" }));
     }
@@ -420,7 +551,7 @@ export async function completeSso(input: {
     targetType: "USER",
     targetId: user.id,
     summary: `SSO ${isNew ? "registration" : "sign-in"}`,
-    metadata: { ip: input.ip, issuer: discovery.issuer, domain },
+    metadata: { ip: ip, issuer: issuer, domain },
   });
   return {
     userId: user.id,
@@ -428,6 +559,239 @@ export async function completeSso(input: {
     isNew,
     mfaRequired: false,
     challenge: null,
-    inviteToken: state.inviteToken ?? null,
+    inviteToken: inviteToken,
   };
+}
+
+/* ─── SAML 2.0 HTTP-POST binding ──────────────────────────────────────── */
+
+function walkElements(node: XmlNode | XmlDocument, out: XmlElement[] = []): XmlElement[] {
+  const children = node.childNodes ?? [];
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i] as XmlElement;
+    if (child.nodeType === 1) {
+      out.push(child);
+      walkElements(child, out);
+    }
+  }
+  return out;
+}
+
+function local(node: XmlElement): string {
+  return node.localName || node.nodeName?.split(":").pop() || "";
+}
+
+function childElements(node: XmlElement, name: string): XmlElement[] {
+  const out: XmlElement[] = [];
+  const children = node.childNodes ?? [];
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i] as XmlElement;
+    if (child.nodeType === 1 && local(child) === name) out.push(child);
+  }
+  return out;
+}
+
+function allElements(root: XmlElement | XmlDocument, name: string): XmlElement[] {
+  return walkElements(root).filter((el) => local(el) === name);
+}
+
+function attr(el: XmlElement, name: string): string {
+  return el.getAttribute(name) ?? "";
+}
+
+function elementText(el: XmlElement | undefined): string {
+  return (el?.textContent ?? "").trim();
+}
+
+function parseSamlXml(xml: string): XmlDocument {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xml, "text/xml");
+    const parserErrors = walkElements(doc).filter((el) => local(el) === "parsererror");
+    if (parserErrors.length > 0) throw new Error("parsererror");
+    return doc;
+  } catch {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response is not valid XML.", false);
+  }
+}
+
+/**
+ * Verifies that the SAML response contains a valid XML signature made by the
+ * configured IdP certificate and that the signature covers the assertion
+ * (or the enclosing response document) that will be trusted.
+ */
+export function verifySamlResponseSignature(xml: string, idpCert: string): boolean {
+  const doc = parseSamlXml(xml);
+  const response = allElements(doc, "Response")[0];
+  const assertion = allElements(doc, "Assertion")[0];
+  if (!response || !assertion) return false;
+  const assertionId = attr(assertion, "ID");
+  const responseId = attr(response, "ID");
+  const signatures = allElements(doc, "Signature");
+  if (signatures.length === 0) return false;
+
+  for (const signatureNode of signatures) {
+    try {
+      const verifier = new SignedXml({ publicCert: idpCert });
+      verifier.loadSignature(signatureNode.toString());
+      if (!verifier.checkSignature(xml)) continue;
+    } catch {
+      continue;
+    }
+
+    const sigXml = signatureNode.toString();
+    const refs = [...sigXml.matchAll(/<(?:\w+:)?Reference\b[^>]*\bURI="([^"]*)"/g)].map((m) => m[1]);
+    let ancestor: XmlNode | null = signatureNode.parentNode as XmlNode | null;
+    let underAssertion = false;
+    let underResponse = false;
+    while (ancestor) {
+      if (ancestor === assertion) underAssertion = true;
+      if (ancestor === response) underResponse = true;
+      ancestor = ancestor.parentNode;
+    }
+    const coversAssertion =
+      refs.length === 0 ||
+      refs.some((uri) =>
+        uri === "" ||
+        (assertionId && uri === `#${assertionId}`) ||
+        (underResponse && responseId && uri === `#${responseId}`),
+      );
+    if ((underAssertion || underResponse) && coversAssertion) return true;
+  }
+  return false;
+}
+
+/** Validates the signed SAML assertion and returns its verified email. */
+export function extractSamlAssertionEmail(xml: string, config: SamlConfig, expectedRequestId?: string): string {
+  const doc = parseSamlXml(xml);
+  const response = allElements(doc, "Response")[0];
+  const assertion = allElements(doc, "Assertion")[0];
+  if (!response || !assertion) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response contains no assertion.", false);
+  }
+
+  const statusCode = allElements(response, "StatusCode")[0];
+  const statusValue = statusCode ? attr(statusCode, "Value") : "";
+  if (!statusValue.endsWith(":Success")) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML identity provider did not return a success status.", false);
+  }
+
+  const destination = attr(response, "Destination");
+  if (destination && destination !== config.acsUrl) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response destination does not match this service.", false);
+  }
+  const inResponseTo = attr(response, "InResponseTo");
+  if (!inResponseTo || (expectedRequestId && inResponseTo !== expectedRequestId)) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response does not match the sign-in request.", false);
+  }
+
+  const responseIssuer = elementText(childElements(response, "Issuer")[0]);
+  const assertionIssuer = elementText(childElements(assertion, "Issuer")[0]);
+  if ((responseIssuer && responseIssuer !== config.issuer) || (assertionIssuer && assertionIssuer !== config.issuer)) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML issuer does not match the configured identity provider.", false);
+  }
+  if (!responseIssuer && !assertionIssuer) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response has no issuer.", false);
+  }
+
+  const now = Date.now();
+  const skewMs = 60_000;
+  const conditions = childElements(assertion, "Conditions")[0];
+  if (conditions) {
+    const notBefore = attr(conditions, "NotBefore");
+    const notOnOrAfter = attr(conditions, "NotOnOrAfter");
+    if (notBefore && Date.parse(notBefore) > now + skewMs) {
+      throw new ApiHttpError("UNAUTHENTICATED", "The SAML assertion is not yet valid.", false);
+    }
+    if (notOnOrAfter && Date.parse(notOnOrAfter) < now - skewMs) {
+      throw new ApiHttpError("UNAUTHENTICATED", "The SAML assertion has expired.", false);
+    }
+    const audiences = allElements(conditions, "Audience").map(elementText).filter(Boolean);
+    if (audiences.length > 0 && !audiences.includes(config.spEntityId)) {
+      throw new ApiHttpError("UNAUTHENTICATED", "The SAML assertion audience does not match this service.", false);
+    }
+  }
+
+  const subject = childElements(assertion, "Subject")[0];
+  if (!subject) throw new ApiHttpError("UNAUTHENTICATED", "The SAML assertion has no subject.", false);
+  const confirmations = childElements(subject, "SubjectConfirmation");
+  for (const confirmation of confirmations) {
+    const data = childElements(confirmation, "SubjectConfirmationData")[0];
+    if (!data) continue;
+    const recipient = attr(data, "Recipient");
+    const dataNotOnOrAfter = attr(data, "NotOnOrAfter");
+    const dataInResponseTo = attr(data, "InResponseTo");
+    if (recipient && recipient !== config.acsUrl) {
+      throw new ApiHttpError("UNAUTHENTICATED", "The SAML subject confirmation recipient does not match this service.", false);
+    }
+    if (dataNotOnOrAfter && Date.parse(dataNotOnOrAfter) < now - skewMs) {
+      throw new ApiHttpError("UNAUTHENTICATED", "The SAML subject confirmation has expired.", false);
+    }
+    if (dataInResponseTo && expectedRequestId && dataInResponseTo !== expectedRequestId) {
+      throw new ApiHttpError("UNAUTHENTICATED", "The SAML subject confirmation request id does not match.", false);
+    }
+  }
+
+  const nameId = elementText(allElements(subject, "NameID")[0]);
+  let email = nameId.includes("@") ? nameId : "";
+  if (!email) {
+    const attrs = allElements(assertion, "Attribute");
+    for (const attribute of attrs) {
+      const name = attr(attribute, "Name").toLowerCase();
+      if (["email", "mail", "emailaddress", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress"].includes(name)) {
+        const candidate = elementText(allElements(attribute, "AttributeValue")[0]);
+        if (candidate.includes("@")) {
+          email = candidate;
+          break;
+        }
+      }
+    }
+  }
+  email = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The SAML identity has no verified email address.", false);
+  }
+  return email;
+}
+
+export async function completeSaml(input: {
+  samlResponse: string;
+  relayState: string;
+  ip: string;
+}): Promise<SsoIdentityResult> {
+  const config = samlConfig();
+  if (!input.samlResponse || !input.relayState) {
+    throw new ApiHttpError("VALIDATION_FAILED", "The identity provider returned an incomplete SAML callback.", false);
+  }
+  const state = await db.oAuthState.findUnique({ where: { stateHash: sha256(input.relayState) } });
+  if (!state || state.provider !== SAML_PROVIDER) {
+    throw new ApiHttpError("VALIDATION_FAILED", "Invalid SAML sign-in state.", false);
+  }
+  if (state.usedAt) {
+    throw new ApiHttpError("VALIDATION_FAILED", "This sign-in request was already used.", false);
+  }
+  if (state.expires < new Date()) {
+    throw new ApiHttpError("VALIDATION_FAILED", "This sign-in request has expired. Try again.", false);
+  }
+  const consumed = await db.oAuthState.updateMany({ where: { id: state.id, usedAt: null }, data: { usedAt: new Date() } });
+  if (consumed.count !== 1) {
+    throw new ApiHttpError("VALIDATION_FAILED", "This sign-in request was already used.", false);
+  }
+
+  let xml: string;
+  try {
+    xml = Buffer.from(input.samlResponse.replace(/\s+/g, ""), "base64").toString("utf8");
+  } catch {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response is not valid base64.", false);
+  }
+  if (!verifySamlResponseSignature(xml, config.idpCert)) {
+    throw new ApiHttpError("UNAUTHENTICATED", "The SAML response signature is missing or invalid.", false);
+  }
+  const email = extractSamlAssertionEmail(xml, config, state.codeVerifier);
+  return completeSsoIdentity({
+    email,
+    inviteToken: state.inviteToken ?? null,
+    ip: input.ip,
+    issuer: config.issuer,
+  });
 }

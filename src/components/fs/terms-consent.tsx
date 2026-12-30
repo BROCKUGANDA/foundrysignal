@@ -1,8 +1,8 @@
 "use client";
 
-// Blocking clickwrap for accounts created without the registration form
-// (OAuth). Nothing else in the app renders until the current Terms are
-// accepted; the acceptance is recorded server-side with a version stamp.
+// Blocking clickwrap for accounts that have not accepted the current Terms
+// (external sign-up or a material Terms revision). Nothing else in the app
+// renders until the current Terms are accepted; acceptance is version-stamped.
 
 import React from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -36,8 +36,8 @@ export function TermsConsent({ onAccepted }: { onAccepted: (next: AccountState) 
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <p className="text-sm leading-relaxed text-ink-muted">
-            Your account was created with an external sign-in, so we still need your explicit acceptance of the
-            Terms of Service and the Privacy Policy.
+            We need your explicit acceptance of the current Terms of Service and Privacy Policy before you
+            continue. This also applies after a material update to either document.
           </p>
           <label className="flex items-start gap-2 text-sm leading-relaxed text-ink">
             <Checkbox

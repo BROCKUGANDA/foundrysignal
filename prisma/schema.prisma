@@ -15,35 +15,35 @@ datasource db {
 // ─── Identity & access ────────────────────────────────────────────────
 
 model User {
-  id           String    @id @default(cuid())
-  email        String    @unique
-  emailHash    String    @unique // sha256(lowercased email) for stable lookup
-  name         String?
-  passwordHash String
-  platformRole String    @default("USER") // USER | MODERATOR | PLATFORM_ADMIN
-  userType     String    @default("VENTURE_INVESTOR") // registration persona; never implies a role
-  emailVerifiedAt        DateTime?
+  id              String    @id @default(cuid())
+  email           String    @unique
+  emailHash       String    @unique // sha256(lowercased email) for stable lookup
+  name            String?
+  passwordHash    String
+  platformRole    String    @default("USER") // USER | MODERATOR | PLATFORM_ADMIN
+  userType        String    @default("VENTURE_INVESTOR") // registration persona; never implies a role
+  emailVerifiedAt DateTime?
   // Clickwrap acceptance record. Null for pre-launch accounts and OAuth
   // sign-ups until an explicit consent step exists for those flows.
-  termsAcceptedAt        DateTime?
-  termsVersion           String?
-  status       String    @default("ACTIVE") // ACTIVE | SUSPENDED | DELETED
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  deletedAt    DateTime?
+  termsAcceptedAt DateTime?
+  termsVersion    String?
+  status          String    @default("ACTIVE") // ACTIVE | SUSPENDED | DELETED
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
 
-  sessions     Session[]
-  memberships  Membership[]
-  auditEvents  AuditEvent[]
-  reports      ResearchReport[]
-  apiKeys      ApiKey[]
-  invitations  MembershipInvitation[]
-  mfaCredentials MfaCredential[]
-  walletAccounts WalletAccount[]
+  sessions             Session[]
+  memberships          Membership[]
+  auditEvents          AuditEvent[]
+  reports              ResearchReport[]
+  apiKeys              ApiKey[]
+  invitations          MembershipInvitation[]
+  mfaCredentials       MfaCredential[]
+  walletAccounts       WalletAccount[]
   practiceTransactions PracticeTransaction[]
-  attestations OnchainAttestation[]
-  roomMemberships ResearchRoomMember[]
-  roomMessages ResearchRoomMessage[]
+  attestations         OnchainAttestation[]
+  roomMemberships      ResearchRoomMember[]
+  roomMessages         ResearchRoomMessage[]
 }
 
 /**
@@ -92,20 +92,20 @@ model WalletChallenge {
  * records of intent and outcome, not a source of truth (the chain is).
  */
 model PracticeTransaction {
-  id                  String   @id @default(cuid())
-  userId              String
-  network             String // devnet | testnet (never mainnet-beta)
-  wallet              String
-  destination         String
-  lamports            BigInt
-  status              String   @default("PREPARED") // PREPARED | SUBMITTED | CONFIRMED | FAILED | EXPIRED
-  signature           String?
-  blockhash           String
+  id                   String   @id @default(cuid())
+  userId               String
+  network              String // devnet | testnet (never mainnet-beta)
+  wallet               String
+  destination          String
+  lamports             BigInt
+  status               String   @default("PREPARED") // PREPARED | SUBMITTED | CONFIRMED | FAILED | EXPIRED
+  signature            String?
+  blockhash            String
   lastValidBlockHeight BigInt
-  error               String?
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
-  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  error                String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([signature])
@@ -117,44 +117,52 @@ model PracticeTransaction {
  * records what was submitted; verification reads the chain.
  */
 model OnchainAttestation {
-  id                 String   @id @default(cuid())
-  userId             String
-  chain              String // SOLANA | EVM
-  network            String // mainnet-beta | devnet | testnet | eip155:<id>
-  programId          String?
-  wallet             String
-  digest             String // 0x-prefixed 32-byte hex
-  kind               Int
-  uriHash            String
-  attestationAddress String?
-  signature          String?
+  id                             String    @id @default(cuid())
+  userId                         String
+  chain                          String // SOLANA | EVM
+  network                        String // mainnet-beta | devnet | testnet | eip155:<id>
+  programId                      String?
+  wallet                         String
+  digest                         String // 0x-prefixed 32-byte hex
+  kind                           Int
+  uriHash                        String
+  attestationAddress             String?
+  signature                      String?
   // Blockhash data from prepare, persisted so confirmation can detect expiry.
-  blockhash          String?
-  lastValidBlockHeight BigInt?
+  blockhash                      String?
+  lastValidBlockHeight           BigInt?
   // SAS binding: attestation = PDA(credential, schema, nonce); expiry is the
   // attestation's onchain validity window (unix seconds in the instruction).
-  nonce              String?
-  expiry             DateTime?
-  status             String   @default("PREPARED") // PREPARED | SUBMITTED | CONFIRMED | FAILED | EXPIRED | UNCERTAIN
-  error              String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
-  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nonce                          String?
+  expiry                         DateTime?
+  status                         String    @default("PREPARED") // PREPARED | SUBMITTED | CONFIRMED | FAILED | EXPIRED | UNCERTAIN
+  error                          String?
+  // Revocation (SAS closeAttestation) fields: original submitted attestation
+  // stays auditable while its onchain closure is tracked separately.
+  revocationStatus               String? // PREPARED | SUBMITTED | CONFIRMED | FAILED | UNCERTAIN
+  revocationSignature            String?
+  revocationBlockhash            String?
+  revocationLastValidBlockHeight BigInt?
+  revocationError                String?
+  revokedAt                      DateTime?
+  createdAt                      DateTime  @default(now())
+  updatedAt                      DateTime  @updatedAt
+  user                           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([digest])
 }
 
 model Session {
-  id           String   @id @default(cuid())
-  userId       String
-  tokenHash    String   @unique // sha256 of opaque token
-  activeWsId   String?
-  expiresAt    DateTime
-  lastSeenAt   DateTime @default(now())
-  revokedAt    DateTime?
-  createdAt    DateTime @default(now())
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique // sha256 of opaque token
+  activeWsId String?
+  expiresAt  DateTime
+  lastSeenAt DateTime  @default(now())
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([expiresAt])
@@ -168,21 +176,21 @@ model Session {
  * settlement succeeds, never on a failed or partial write.
  */
 model MfaCredential {
-  id               String   @id @default(cuid())
-  userId           String   @unique
+  id               String            @id @default(cuid())
+  userId           String            @unique
   secretCiphertext String
   secretIv         String
   secretTag        String
-  algorithm        String   @default("SHA1")
-  digits           Int      @default(6)
-  stepSeconds      Int      @default(30)
-  enabled          Boolean  @default(false)
+  algorithm        String            @default("SHA1")
+  digits           Int               @default(6)
+  stepSeconds      Int               @default(30)
+  enabled          Boolean           @default(false)
   lastUsedCounter  Int?
   enrolledAt       DateTime?
   disabledAt       DateTime?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   recoveryCodes    MfaRecoveryCode[]
 
   @@index([enabled])
@@ -197,7 +205,7 @@ model MfaCredential {
 model OAuthState {
   id           String    @id @default(cuid())
   stateHash    String    @unique
-  provider     String    // GITHUB | GOOGLE | SSO
+  provider     String // GITHUB | GOOGLE | SSO
   codeVerifier String
   // OIDC nonce (SSO only): echoed in the id_token and validated on callback.
   nonce        String?
@@ -209,8 +217,10 @@ model OAuthState {
   @@index([expires])
 }
 
-/** Recovery codes are stored as SHA-256 hashes only; the plaintext is shown
- * once at enrollment/regeneration and can never be recovered from the DB. */
+/**
+ * Recovery codes are stored as SHA-256 hashes only; the plaintext is shown
+ * once at enrollment/regeneration and can never be recovered from the DB.
+ */
 model MfaRecoveryCode {
   id           String        @id @default(cuid())
   credentialId String
@@ -230,24 +240,24 @@ model Workspace {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  memberships    Membership[]
-  watchlists     Watchlist[]
-  savedSearches  SavedSearch[]
-  alerts         Alert[]
-  researchRuns   ResearchRun[]
-  disputes       DisputeRecord[]
-  notes          WorkspaceNote[]
-  invitations    MembershipInvitation[]
-  rooms          ResearchRoom[]
-  ventures       Venture[]
+  memberships   Membership[]
+  watchlists    Watchlist[]
+  savedSearches SavedSearch[]
+  alerts        Alert[]
+  researchRuns  ResearchRun[]
+  disputes      DisputeRecord[]
+  notes         WorkspaceNote[]
+  invitations   MembershipInvitation[]
+  rooms         ResearchRoom[]
+  ventures      Venture[]
 }
 
 model Membership {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   workspaceId String
   userId      String
-  role        String   @default("ANALYST") // OWNER | ADMIN | ANALYST | VIEWER
-  createdAt   DateTime @default(now())
+  role        String    @default("ANALYST") // OWNER | ADMIN | ANALYST | VIEWER
+  createdAt   DateTime  @default(now())
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -287,16 +297,16 @@ model VerificationToken {
 }
 
 model AuditEvent {
-  id         String   @id @default(cuid())
-  actorId    String?
-  action     String // AUTH_LOGIN | AUTH_REGISTER | VENTURE_CREATE | EVIDENCE_CORRECT | ADMIN_ACTION | ...
+  id          String   @id @default(cuid())
+  actorId     String?
+  action      String // AUTH_LOGIN | AUTH_REGISTER | VENTURE_CREATE | EVIDENCE_CORRECT | ADMIN_ACTION | ...
   workspaceId String?
-  targetType String?
-  targetId   String?
-  summary    String
-  metadata   String? // JSON string
-  createdAt  DateTime @default(now())
-  actor      User?    @relation(fields: [actorId], references: [id])
+  targetType  String?
+  targetId    String?
+  summary     String
+  metadata    String? // JSON string
+  createdAt   DateTime @default(now())
+  actor       User?    @relation(fields: [actorId], references: [id])
 
   @@index([targetType, targetId])
   @@index([createdAt])
@@ -317,26 +327,26 @@ model RateLimitBucket {
 // ─── Venture registry ─────────────────────────────────────────────────
 
 model Venture {
-  id          String    @id @default(cuid())
-  slug        String    @unique
+  id          String     @id @default(cuid())
+  slug        String     @unique
   name        String
   tagline     String?
   description String?
-  category    String    @default("OTHER") // DEFInfra | DEVTOOLS | PAYMENTS | DEFI | CONSUMER | GAMING | RWA | OTHER
-  ecosystem   String    @default("SOLANA")
-  status      String    @default("ACTIVE") // ACTIVE | MERGED | DEFUNCT | UNKNOWN
+  category    String     @default("OTHER") // DEFInfra | DEVTOOLS | PAYMENTS | DEFI | CONSUMER | GAMING | RWA | OTHER
+  ecosystem   String     @default("SOLANA")
+  status      String     @default("ACTIVE") // ACTIVE | MERGED | DEFUNCT | UNKNOWN
   website     String?
   // Normalized website identity (registerable domain). Unique guard so the same
   // site can never fragment the evidence graph across duplicate ventures.
   // Nullable: ventures without a website are not deduped by domain.
-  websiteKey  String?   @unique
+  websiteKey  String?    @unique
   logoUrl     String?
-  visibility  String    @default("PUBLIC") // PUBLIC | WORKSPACE
-  source      String    @default("USER_SUBMITTED") // USER_SUBMITTED | ADMIN_ENTRY | ISSUER_RESPONSE
+  visibility  String     @default("PUBLIC") // PUBLIC | WORKSPACE
+  source      String     @default("USER_SUBMITTED") // USER_SUBMITTED | ADMIN_ENTRY | ISSUER_RESPONSE
   createdById String?
   workspaceId String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
   workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
   identities      VentureIdentity[]
@@ -375,13 +385,13 @@ model VentureIdentity {
 }
 
 model VentureHistoryEvent {
-  id          String   @id @default(cuid())
-  ventureId   String
-  kind        String // CREATED | IDENTITY_LINKED | REPO_ASSOCIATED | TOKEN_ASSOCIATED | STATUS_CHANGED | EVIDENCE_CLASSIFIED | DISPUTE_RAISED | OBSERVATION_REFRESHED
-  summary     String
-  metadata    String?
-  observedAt  DateTime @default(now())
-  venture     Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  ventureId  String
+  kind       String // CREATED | IDENTITY_LINKED | REPO_ASSOCIATED | TOKEN_ASSOCIATED | STATUS_CHANGED | EVIDENCE_CLASSIFIED | DISPUTE_RAISED | OBSERVATION_REFRESHED
+  summary    String
+  metadata   String?
+  observedAt DateTime @default(now())
+  venture    Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
   @@index([ventureId, observedAt])
 }
@@ -389,16 +399,16 @@ model VentureHistoryEvent {
 // ─── Founder intelligence ─────────────────────────────────────────────
 
 model Founder {
-  id         String   @id @default(cuid())
+  id          String   @id @default(cuid())
   displayName String
-  slug       String   @unique
-  bio        String?
-  status     String   @default("ACTIVE")
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  slug        String   @unique
+  bio         String?
+  status      String   @default("ACTIVE")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  identityLinks IdentityLink[]
-  ventureLinks  VentureFounderLink[]
+  identityLinks  IdentityLink[]
+  ventureLinks   VentureFounderLink[]
   passportEvents FounderPassportEvent[]
 }
 
@@ -418,30 +428,30 @@ model IdentityLink {
 }
 
 model VentureFounderLink {
-  id        String   @id @default(cuid())
-  ventureId String
-  founderId String
-  role      String   @default("FOUNDER") // FOUNDER | CO_FOUNDER | CORE_CONTRIBUTOR | ADVISOR
-  attribution String @default("SELF_ASSERTED") // SELF_ASSERTED | SOURCE_CONFIRMED | INDEPENDENTLY_CORROBORATED | DISPUTED | UNKNOWN
-  evidenceId String?
-  createdAt DateTime @default(now())
-  venture   Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
-  founder   Founder  @relation(fields: [founderId], references: [id], onDelete: Cascade)
+  id          String   @id @default(cuid())
+  ventureId   String
+  founderId   String
+  role        String   @default("FOUNDER") // FOUNDER | CO_FOUNDER | CORE_CONTRIBUTOR | ADVISOR
+  attribution String   @default("SELF_ASSERTED") // SELF_ASSERTED | SOURCE_CONFIRMED | INDEPENDENTLY_CORROBORATED | DISPUTED | UNKNOWN
+  evidenceId  String?
+  createdAt   DateTime @default(now())
+  venture     Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  founder     Founder  @relation(fields: [founderId], references: [id], onDelete: Cascade)
 
   @@unique([ventureId, founderId, role])
   @@index([founderId])
 }
 
 model FounderPassportEvent {
-  id          String   @id @default(cuid())
-  founderId   String
-  kind        String // PROJECT_SHIPPED | RELEASE | REPO_CREATED | AFFILIATION | MILESTONE
-  summary     String
-  sourceUrl   String?
-  evidenceId  String?
-  occurredAt  DateTime?
-  createdAt   DateTime @default(now())
-  founder     Founder  @relation(fields: [founderId], references: [id], onDelete: Cascade)
+  id         String    @id @default(cuid())
+  founderId  String
+  kind       String // PROJECT_SHIPPED | RELEASE | REPO_CREATED | AFFILIATION | MILESTONE
+  summary    String
+  sourceUrl  String?
+  evidenceId String?
+  occurredAt DateTime?
+  createdAt  DateTime  @default(now())
+  founder    Founder   @relation(fields: [founderId], references: [id], onDelete: Cascade)
 
   @@index([founderId, occurredAt])
 }
@@ -449,22 +459,22 @@ model FounderPassportEvent {
 // ─── Repository intelligence ──────────────────────────────────────────
 
 model Repository {
-  id           String   @id @default(cuid())
-  ventureId    String
-  provider     String   @default("GITHUB")
-  providerId   String // stable node id
-  owner        String
-  name         String
-  url          String
-  isPrivate    Boolean  @default(false)
-  association  String   @default("ASSOCIATED") // OFFICIAL | ASSOCIATED | DISPUTED
+  id                    String   @id @default(cuid())
+  ventureId             String
+  provider              String   @default("GITHUB")
+  providerId            String // stable node id
+  owner                 String
+  name                  String
+  url                   String
+  isPrivate             Boolean  @default(false)
+  association           String   @default("ASSOCIATED") // OFFICIAL | ASSOCIATED | DISPUTED
   associationEvidenceId String?
-  createdAt    DateTime @default(now())
-  venture      Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  createdAt             DateTime @default(now())
+  venture               Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
-  observations RepositoryObservation[]
-  contributors ContributorObservation[]
-  releases     ReleaseObservation[]
+  observations  RepositoryObservation[]
+  contributors  ContributorObservation[]
+  releases      ReleaseObservation[]
   commitSamples CommitSample[]
 
   @@unique([provider, providerId])
@@ -472,49 +482,49 @@ model Repository {
 }
 
 model RepositoryObservation {
-  id            String   @id @default(cuid())
-  repositoryId  String
-  stars         Int
-  forks         Int
-  openIssues    Int
-  pushedAt      DateTime?
-  defaultBranch String?
+  id              String     @id @default(cuid())
+  repositoryId    String
+  stars           Int
+  forks           Int
+  openIssues      Int
+  pushedAt        DateTime?
+  defaultBranch   String?
   primaryLanguage String?
-  languagesJson String? // JSON
-  description   String?
-  archived      Boolean  @default(false)
+  languagesJson   String? // JSON
+  description     String?
+  archived        Boolean    @default(false)
   providerVersion String
-  collectedAt   DateTime @default(now())
-  repository    Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  collectedAt     DateTime   @default(now())
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
 
   @@index([repositoryId, collectedAt])
 }
 
 model ContributorObservation {
-  id            String   @id @default(cuid())
-  repositoryId  String
+  id             String     @id @default(cuid())
+  repositoryId   String
   providerUserId String
-  login         String
-  accountType   String // USER | BOT
-  repoRole      String // REPO_OWNER | REPO_MAINTAINER | INDIVIDUAL_CONTRIBUTOR
-  contributions Int
-  collectedAt   DateTime @default(now())
-  repository    Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  login          String
+  accountType    String // USER | BOT
+  repoRole       String // REPO_OWNER | REPO_MAINTAINER | INDIVIDUAL_CONTRIBUTOR
+  contributions  Int
+  collectedAt    DateTime   @default(now())
+  repository     Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
 
   @@index([repositoryId, collectedAt])
   @@index([login])
 }
 
 model ReleaseObservation {
-  id           String   @id @default(cuid())
+  id           String     @id @default(cuid())
   repositoryId String
   providerId   String
   tagName      String
   name         String?
   publishedAt  DateTime?
-  prerelease   Boolean  @default(false)
+  prerelease   Boolean    @default(false)
   url          String?
-  collectedAt  DateTime @default(now())
+  collectedAt  DateTime   @default(now())
   repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
 
   @@unique([repositoryId, providerId])
@@ -522,16 +532,16 @@ model ReleaseObservation {
 }
 
 model CommitSample {
-  id            String   @id @default(cuid())
-  repositoryId  String
-  sha           String
-  authorLogin   String?
-  message       String
-  committedAt   DateTime?
-  additions     Int?
-  deletions     Int?
-  collectedAt   DateTime @default(now())
-  repository    Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  id           String     @id @default(cuid())
+  repositoryId String
+  sha          String
+  authorLogin  String?
+  message      String
+  committedAt  DateTime?
+  additions    Int?
+  deletions    Int?
+  collectedAt  DateTime   @default(now())
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
 
   @@index([repositoryId, committedAt])
 }
@@ -539,15 +549,15 @@ model CommitSample {
 // ─── Product intelligence ─────────────────────────────────────────────
 
 model ProductRecord {
-  id          String   @id @default(cuid())
-  ventureId   String
-  name        String
-  url         String?
-  kind        String   @default("WEB") // WEB | APP | API | DOCS
-  status      String   @default("UNKNOWN") // LIVE | DOWN | BLOCKED | UNKNOWN
+  id            String    @id @default(cuid())
+  ventureId     String
+  name          String
+  url           String?
+  kind          String    @default("WEB") // WEB | APP | API | DOCS
+  status        String    @default("UNKNOWN") // LIVE | DOWN | BLOCKED | UNKNOWN
   lastCheckedAt DateTime?
-  createdAt   DateTime @default(now())
-  venture     Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  createdAt     DateTime  @default(now())
+  venture       Venture   @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
   @@unique([ventureId, name])
   @@index([ventureId])
@@ -556,17 +566,17 @@ model ProductRecord {
 // ─── Evidence engine ──────────────────────────────────────────────────
 
 model Claim {
-  id         String   @id @default(cuid())
-  ventureId  String?
+  id          String   @id @default(cuid())
+  ventureId   String?
   subjectType String // VENTURE | FOUNDER | TOKEN | PRODUCT
-  subjectId  String?
-  statement  String
-  category   String   @default("GENERAL") // IDENTITY | PRODUCT | GROWTH | TECH | TOKENOMICS | GENERAL
-  status     String   @default("UNVERIFIED") // SUPPORTED | CONTRADICTED | OUTDATED | UNVERIFIED
-  origin     String   @default("SELF_ASSERTED") // SELF_ASSERTED | FOUNDER_PROVIDED | PLATFORM_DERIVED
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  venture    Venture? @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  subjectId   String?
+  statement   String
+  category    String   @default("GENERAL") // IDENTITY | PRODUCT | GROWTH | TECH | TOKENOMICS | GENERAL
+  status      String   @default("UNVERIFIED") // SUPPORTED | CONTRADICTED | OUTDATED | UNVERIFIED
+  origin      String   @default("SELF_ASSERTED") // SELF_ASSERTED | FOUNDER_PROVIDED | PLATFORM_DERIVED
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  venture     Venture? @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
   evidenceLinks ClaimEvidenceLink[]
 
@@ -574,28 +584,28 @@ model Claim {
 }
 
 model EvidenceSource {
-  id            String   @id @default(cuid())
-  ventureId     String?
-  claimId       String?
-  entityType    String // VENTURE | FOUNDER | REPOSITORY | TOKEN | PRODUCT
-  entityId      String?
-  url           String?
-  provider      String // GITHUB_API | WEBSITE | ONCHAIN_RPC | MARKET_API | FOUNDER_PROVIDED | USER_SUBMITTED
-  sourceType    String
-  title         String?
-  contentHash   String? // sha256 of snapshot payload
-  collectorVersion String
-  transformationVersion String @default("1")
-  collectedAt   DateTime @default(now())
-  observationTime DateTime?
-  verification  String   @default("UNKNOWN") // INDEPENDENTLY_CORROBORATED | SOURCE_CONFIRMED | SELF_ASSERTED | FOUNDER_PROVIDED | DISPUTED | STALE | UNKNOWN
-  explanation   String?
-  reviewRef     String?
-  snapshots     EvidenceSnapshot[]
-  claimLinks    ClaimEvidenceLink[]
-  chainAssetObservations ChainAssetObservation[]
-  ventureChainAssetEvidence VentureChainAsset[] @relation("VentureChainAssetEvidence")
-  venture       Venture? @relation(fields: [ventureId], references: [id])
+  id                        String                  @id @default(cuid())
+  ventureId                 String?
+  claimId                   String?
+  entityType                String // VENTURE | FOUNDER | REPOSITORY | TOKEN | PRODUCT
+  entityId                  String?
+  url                       String?
+  provider                  String // GITHUB_API | WEBSITE | ONCHAIN_RPC | MARKET_API | FOUNDER_PROVIDED | USER_SUBMITTED
+  sourceType                String
+  title                     String?
+  contentHash               String? // sha256 of snapshot payload
+  collectorVersion          String
+  transformationVersion     String                  @default("1")
+  collectedAt               DateTime                @default(now())
+  observationTime           DateTime?
+  verification              String                  @default("UNKNOWN") // INDEPENDENTLY_CORROBORATED | SOURCE_CONFIRMED | SELF_ASSERTED | FOUNDER_PROVIDED | DISPUTED | STALE | UNKNOWN
+  explanation               String?
+  reviewRef                 String?
+  snapshots                 EvidenceSnapshot[]
+  claimLinks                ClaimEvidenceLink[]
+  chainAssetObservations    ChainAssetObservation[]
+  ventureChainAssetEvidence VentureChainAsset[]     @relation("VentureChainAssetEvidence")
+  venture                   Venture?                @relation(fields: [ventureId], references: [id])
 
   @@index([entityType, entityId])
   @@index([ventureId, verification])
@@ -603,12 +613,12 @@ model EvidenceSource {
 }
 
 model EvidenceSnapshot {
-  id          String   @id @default(cuid())
+  id          String         @id @default(cuid())
   sourceId    String
   payload     String // JSON snapshot content
   contentHash String
   sizeBytes   Int
-  fetchedAt   DateTime @default(now())
+  fetchedAt   DateTime       @default(now())
   source      EvidenceSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
 
   @@index([sourceId, fetchedAt])
@@ -616,31 +626,31 @@ model EvidenceSnapshot {
 }
 
 model ClaimEvidenceLink {
-  id        String @id @default(cuid())
-  claimId   String
+  id         String         @id @default(cuid())
+  claimId    String
   evidenceId String
-  relation  String // SUPPORTS | CONTRADICTS | NEUTRAL
-  claim     Claim          @relation(fields: [claimId], references: [id], onDelete: Cascade)
-  evidence  EvidenceSource @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  relation   String // SUPPORTS | CONTRADICTS | NEUTRAL
+  claim      Claim          @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  evidence   EvidenceSource @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
 
   @@unique([claimId, evidenceId, relation])
 }
 
 model DisputeRecord {
-  id          String   @id @default(cuid())
-  workspaceId String?
-  ventureId   String?
+  id               String     @id @default(cuid())
+  workspaceId      String?
+  ventureId        String?
   targetEvidenceId String?
-  claimId     String?
-  raisedById  String?
-  kind        String // DISPUTE | CORRECTION | FOUNDER_RESPONSE
-  statement   String
-  resolution  String   @default("OPEN") // OPEN | UPHELD | RESOLVED | REJECTED
-  resolutionNote String?
-  createdAt   DateTime @default(now())
-  resolvedAt  DateTime?
-  workspace   Workspace? @relation(fields: [workspaceId], references: [id])
-  venture     Venture?   @relation(fields: [ventureId], references: [id])
+  claimId          String?
+  raisedById       String?
+  kind             String // DISPUTE | CORRECTION | FOUNDER_RESPONSE
+  statement        String
+  resolution       String     @default("OPEN") // OPEN | UPHELD | RESOLVED | REJECTED
+  resolutionNote   String?
+  createdAt        DateTime   @default(now())
+  resolvedAt       DateTime?
+  workspace        Workspace? @relation(fields: [workspaceId], references: [id])
+  venture          Venture?   @relation(fields: [ventureId], references: [id])
 }
 
 // ─── Issuer portal ────────────────────────────────────────────────────
@@ -651,23 +661,23 @@ model DisputeRecord {
 // approval.
 
 model IssuerApplication {
-  id              String   @id @default(cuid())
-  ventureId       String
-  userId          String
+  id            String    @id @default(cuid())
+  ventureId     String
+  userId        String
   // Representative's stated role at the company (e.g. "CEO").
-  role            String?
+  role          String?
   // Why the applicant represents this venture; reviewed by a moderator.
-  justification   String
+  justification String
   // Optional proof URL (official site team page, company domain email shown
   // by admin review, signed message). Never treated as conclusive alone.
-  proofUrl        String?
-  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED | REVOKED
-  reviewerId      String?
-  reviewNote      String?
-  reviewedAt      DateTime?
-  createdAt       DateTime @default(now())
+  proofUrl      String?
+  status        String    @default("PENDING") // PENDING | APPROVED | REJECTED | REVOKED
+  reviewerId    String?
+  reviewNote    String?
+  reviewedAt    DateTime?
+  createdAt     DateTime  @default(now())
 
-  submissions     IssuerSubmission[]
+  submissions IssuerSubmission[]
 
   @@unique([ventureId, userId])
   @@index([status])
@@ -675,22 +685,22 @@ model IssuerApplication {
 }
 
 model IssuerSubmission {
-  id              String   @id @default(cuid())
-  applicationId   String
+  id            String            @id @default(cuid())
+  applicationId String
   // Structured field update: one JSON object of proposed venture fields
   // (tagline, description, website, xHandle, mint, …) validated server-side.
-  fieldsJson      String
+  fieldsJson    String
   // Free-text context or response to a research issue.
-  message         String?
-  kind            String   @default("PROFILE_UPDATE") // PROFILE_UPDATE | CORRECTION | RESPONSE
+  message       String?
+  kind          String            @default("PROFILE_UPDATE") // PROFILE_UPDATE | CORRECTION | RESPONSE
   // The dispute this submission answers, when kind = RESPONSE.
-  disputeId       String?
-  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED
-  reviewerId      String?
-  reviewNote      String?
-  reviewedAt      DateTime?
-  createdAt       DateTime @default(now())
-  application     IssuerApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  disputeId     String?
+  status        String            @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewerId    String?
+  reviewNote    String?
+  reviewedAt    DateTime?
+  createdAt     DateTime          @default(now())
+  application   IssuerApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
 
   @@index([applicationId, status])
 }
@@ -698,23 +708,23 @@ model IssuerSubmission {
 // ─── Onchain & market ─────────────────────────────────────────────────
 
 model TokenAsset {
-  id          String   @id @default(cuid())
-  ventureId   String
-  mint        String   @unique
-  symbol      String?
-  name        String?
-  decimals    Int?
-  mintAuthority  String?
-  freezeAuthority String?
-  supply      String?
-  extensionsJson String?
-  association String   @default("UNKNOWN") // ESTABLISHED | CLAIMED | UNKNOWN | DISPUTED
+  id                    String   @id @default(cuid())
+  ventureId             String
+  mint                  String   @unique
+  symbol                String?
+  name                  String?
+  decimals              Int?
+  mintAuthority         String?
+  freezeAuthority       String?
+  supply                String?
+  extensionsJson        String?
+  association           String   @default("UNKNOWN") // ESTABLISHED | CLAIMED | UNKNOWN | DISPUTED
   associationEvidenceId String?
-  createdAt   DateTime @default(now())
-  venture     Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  createdAt             DateTime @default(now())
+  venture               Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
-  observations OnchainObservation[]
-  marketSnapshots MarketSnapshot[]
+  observations     OnchainObservation[]
+  marketSnapshots  MarketSnapshot[]
   legacyChainAsset ChainAsset?
 }
 
@@ -728,28 +738,28 @@ model ChainAsset {
   legacyTokenAssetId String?  @unique
   createdAt          DateTime @default(now())
 
-  legacyTokenAsset         TokenAsset?              @relation(fields: [legacyTokenAssetId], references: [id], onDelete: SetNull)
-  associations             VentureChainAsset[]
-  observations             ChainAssetObservation[]
+  legacyTokenAsset          TokenAsset?             @relation(fields: [legacyTokenAssetId], references: [id], onDelete: SetNull)
+  associations              VentureChainAsset[]
+  observations              ChainAssetObservation[]
   legacyOnchainObservations OnchainObservation[]
-  legacyMarketSnapshots    MarketSnapshot[]
+  legacyMarketSnapshots     MarketSnapshot[]
 
   @@unique([namespace, chainReference, canonicalAddress])
   @@index([namespace, chainReference])
 }
 
 model VentureChainAsset {
-  id                    String   @id @default(cuid())
+  id                    String    @id @default(cuid())
   ventureId             String
   chainAssetId          String
-  associationStatus     String   @default("CLAIMED") // CLAIMED | SOURCE_CONFIRMED | DISPUTED | UNKNOWN | LEGACY_UNQUALIFIED
-  associationEvidenceId String?  @unique
-  activeKey             String?  @unique
-  createdAt             DateTime @default(now())
+  associationStatus     String    @default("CLAIMED") // CLAIMED | SOURCE_CONFIRMED | DISPUTED | UNKNOWN | LEGACY_UNQUALIFIED
+  associationEvidenceId String?   @unique
+  activeKey             String?   @unique
+  createdAt             DateTime  @default(now())
   endedAt               DateTime?
 
-  venture            Venture        @relation(fields: [ventureId], references: [id], onDelete: Cascade)
-  chainAsset         ChainAsset     @relation(fields: [chainAssetId], references: [id], onDelete: Cascade)
+  venture             Venture         @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  chainAsset          ChainAsset      @relation(fields: [chainAssetId], references: [id], onDelete: Cascade)
   associationEvidence EvidenceSource? @relation("VentureChainAssetEvidence", fields: [associationEvidenceId], references: [id], onDelete: SetNull)
 
   @@index([ventureId, chainAssetId, endedAt])
@@ -775,7 +785,7 @@ model ChainAssetObservation {
   observedAt          DateTime @default(now())
   providerLimitations String?
 
-  chainAsset    ChainAsset      @relation(fields: [chainAssetId], references: [id], onDelete: Cascade)
+  chainAsset     ChainAsset      @relation(fields: [chainAssetId], references: [id], onDelete: Cascade)
   evidenceSource EvidenceSource? @relation(fields: [evidenceSourceId], references: [id], onDelete: SetNull)
 
   @@index([chainAssetId, observedAt])
@@ -783,32 +793,32 @@ model ChainAssetObservation {
 }
 
 model WalletAssociation {
-  id          String   @id @default(cuid())
-  ventureId   String
-  address     String
-  label       String // TREASURY | TEAM | PROGRAM | UNKNOWN
-  confidence  String   @default("UNKNOWN") // SOURCE_CONFIRMED | SELF_ASSERTED | UNKNOWN
-  evidenceId  String?
-  createdAt   DateTime @default(now())
-  venture     Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  ventureId  String
+  address    String
+  label      String // TREASURY | TEAM | PROGRAM | UNKNOWN
+  confidence String   @default("UNKNOWN") // SOURCE_CONFIRMED | SELF_ASSERTED | UNKNOWN
+  evidenceId String?
+  createdAt  DateTime @default(now())
+  venture    Venture  @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
   @@unique([ventureId, address, label])
 }
 
 model OnchainObservation {
-  id            String   @id @default(cuid())
-  ventureId     String
-  tokenAssetId  String?
-  chainAssetId  String?
-  kind          String // MINT_METADATA | AUTHORITY | SUPPLY | LARGEST_ACCOUNTS | PROGRAM_ACTIVITY
-  payload       String // JSON
-  slot          BigInt?
-  dataSources   String // JSON array of source identifiers
-  observationTime DateTime @default(now())
+  id                  String      @id @default(cuid())
+  ventureId           String
+  tokenAssetId        String?
+  chainAssetId        String?
+  kind                String // MINT_METADATA | AUTHORITY | SUPPLY | LARGEST_ACCOUNTS | PROGRAM_ACTIVITY
+  payload             String // JSON
+  slot                BigInt?
+  dataSources         String // JSON array of source identifiers
+  observationTime     DateTime    @default(now())
   providerLimitations String?
-  venture       Venture    @relation(fields: [ventureId], references: [id], onDelete: Cascade)
-  tokenAsset    TokenAsset? @relation(fields: [tokenAssetId], references: [id])
-  chainAsset    ChainAsset? @relation(fields: [chainAssetId], references: [id], onDelete: SetNull)
+  venture             Venture     @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  tokenAsset          TokenAsset? @relation(fields: [tokenAssetId], references: [id])
+  chainAsset          ChainAsset? @relation(fields: [chainAssetId], references: [id], onDelete: SetNull)
 
   @@index([ventureId, observationTime])
   @@index([tokenAssetId])
@@ -816,19 +826,19 @@ model OnchainObservation {
 }
 
 model MarketSnapshot {
-  id           String   @id @default(cuid())
-  ventureId    String
-  tokenAssetId String?
-  chainAssetId String?
-  priceUsd     Float?
-  liquidityUsd Float?
-  volume24hUsd Float?
+  id             String      @id @default(cuid())
+  ventureId      String
+  tokenAssetId   String?
+  chainAssetId   String?
+  priceUsd       Float?
+  liquidityUsd   Float?
+  volume24hUsd   Float?
   priceChange24h Float?
-  provider     String   @default("JUPITER_PRICE_V3")
-  asOf         DateTime @default(now())
-  venture      Venture    @relation(fields: [ventureId], references: [id], onDelete: Cascade)
-  tokenAsset   TokenAsset? @relation(fields: [tokenAssetId], references: [id])
-  chainAsset   ChainAsset? @relation(fields: [chainAssetId], references: [id], onDelete: SetNull)
+  provider       String      @default("JUPITER_PRICE_V3")
+  asOf           DateTime    @default(now())
+  venture        Venture     @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  tokenAsset     TokenAsset? @relation(fields: [tokenAssetId], references: [id])
+  chainAsset     ChainAsset? @relation(fields: [chainAssetId], references: [id], onDelete: SetNull)
 
   @@index([ventureId, asOf])
 }
@@ -836,37 +846,58 @@ model MarketSnapshot {
 // ─── AI research ──────────────────────────────────────────────────────
 
 model ResearchRun {
-  id          String   @id @default(cuid())
-  workspaceId String
-  ventureId   String
-  userId      String?
-  question    String
-  status      String   @default("QUEUED") // QUEUED | RUNNING | COMPLETED | FAILED
+  id            String          @id @default(cuid())
+  workspaceId   String
+  ventureId     String
+  userId        String?
+  question      String
+  status        String          @default("QUEUED") // QUEUED | RUNNING | COMPLETED | FAILED
   failureReason String?
-  tokensIn    Int?
-  tokensOut   Int?
-  startedAt   DateTime?
-  finishedAt  DateTime?
-  createdAt   DateTime @default(now())
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  venture     Venture   @relation(fields: [ventureId], references: [id], onDelete: Cascade)
-  report      ResearchReport?
+  tokensIn      Int?
+  tokensOut     Int?
+  startedAt     DateTime?
+  finishedAt    DateTime?
+  createdAt     DateTime        @default(now())
+  workspace     Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  venture       Venture         @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  report        ResearchReport?
 }
 
 model ResearchReport {
-  id          String   @id @default(cuid())
-  runId       String   @unique
-  workspaceId String
-  ventureId   String
-  title       String
-  sectionsJson String // JSON: ordered sections with citations
-  citationsJson String // JSON: citation id -> evidenceSourceId mapping
-  validationStatus String @default("PENDING") // PENDING | VALID | VALIDATION_FAILED
+  id               String                @id @default(cuid())
+  runId            String                @unique
+  workspaceId      String
+  ventureId        String
+  title            String
+  sectionsJson     String // JSON: ordered sections with citations
+  citationsJson    String // JSON: citation id -> evidenceSourceId mapping
+  validationStatus String                @default("PENDING") // PENDING | VALID | VALIDATION_FAILED
   validationIssues String?
-  createdById String?
-  createdAt   DateTime @default(now())
-  run         ResearchRun @relation(fields: [runId], references: [id], onDelete: Cascade)
-  user        User?    @relation(fields: [createdById], references: [id])
+  createdById      String?
+  createdAt        DateTime              @default(now())
+  run              ResearchRun           @relation(fields: [runId], references: [id], onDelete: Cascade)
+  user             User?                 @relation(fields: [createdById], references: [id])
+  shares           ResearchReportShare[]
+}
+
+/// Public, revocable share links for a research report. Only the SHA-256 of
+/// the URL token is stored; the raw token is shown once at creation.
+model ResearchReportShare {
+  id           String    @id @default(cuid())
+  reportId     String
+  workspaceId  String
+  tokenHash    String    @unique
+  createdById  String?
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  viewCount    Int       @default(0)
+  lastViewedAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  report ResearchReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, revokedAt])
+  @@index([workspaceId])
 }
 
 // ─── Research rooms (team collaboration) ──────────────────────────────
@@ -876,14 +907,14 @@ model ResearchReport {
 // of one room cannot read another room's notes or documents.
 
 model ResearchRoom {
-  id          String   @id @default(cuid())
+  id          String                @id @default(cuid())
   workspaceId String
   name        String
   description String?
   createdById String
   archivedAt  DateTime?
-  createdAt   DateTime @default(now())
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime              @default(now())
+  workspace   Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   members     ResearchRoomMember[]
   collection  ResearchRoomVenture[]
   messages    ResearchRoomMessage[]
@@ -893,62 +924,62 @@ model ResearchRoom {
 }
 
 model ResearchRoomMember {
-  id        String   @id @default(cuid())
+  id        String       @id @default(cuid())
   roomId    String
   userId    String
-  role      String   @default("MEMBER") // OWNER | REVIEWER | MEMBER | VIEWER
+  role      String       @default("MEMBER") // OWNER | REVIEWER | MEMBER | VIEWER
   addedById String?
-  createdAt DateTime @default(now())
+  createdAt DateTime     @default(now())
   room      ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([roomId, userId])
   @@index([userId])
 }
 
 model ResearchRoomVenture {
-  id        String   @id @default(cuid())
+  id        String       @id @default(cuid())
   roomId    String
   ventureId String
   addedById String?
-  createdAt DateTime @default(now())
+  createdAt DateTime     @default(now())
   room      ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  venture   Venture    @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  venture   Venture      @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
   @@unique([roomId, ventureId])
 }
 
 model ResearchRoomMessage {
-  id        String   @id @default(cuid())
+  id        String       @id @default(cuid())
   roomId    String
   userId    String
   body      String
   // Optional evidence/venture context this note is attached to.
   ventureId String?
-  createdAt DateTime @default(now())
+  createdAt DateTime     @default(now())
   room      ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([roomId, createdAt])
 }
 
 // A research task or report approval assigned inside a room.
 model ResearchAssignment {
-  id          String   @id @default(cuid())
-  roomId      String
-  title       String
-  detail      String?
-  ventureId   String?
-  reportId    String?
-  assigneeId  String?
-  createdById String
+  id             String       @id @default(cuid())
+  roomId         String
+  title          String
+  detail         String?
+  ventureId      String?
+  reportId       String?
+  assigneeId     String?
+  createdById    String
   // OPEN → IN_PROGRESS → SUBMITTED → APPROVED | CHANGES_REQUESTED
-  status      String   @default("OPEN")
-  dueAt       DateTime?
+  status         String       @default("OPEN")
+  dueAt          DateTime?
   resolutionNote String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  room        ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  room           ResearchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
 
   @@index([roomId, status])
   @@index([assigneeId, status])
@@ -957,22 +988,22 @@ model ResearchAssignment {
 // ─── Engagement & commerce ────────────────────────────────────────────
 
 model Watchlist {
-  id          String   @id @default(cuid())
+  id          String          @id @default(cuid())
   workspaceId String
   name        String
-  createdAt   DateTime @default(now())
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime        @default(now())
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   items       WatchlistItem[]
 
   @@index([workspaceId])
 }
 
 model WatchlistItem {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   watchlistId String
   ventureId   String
   note        String?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
   watchlist   Watchlist @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
   venture     Venture   @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
@@ -980,22 +1011,22 @@ model WatchlistItem {
 }
 
 model SavedSearch {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   workspaceId String
   name        String
   queryJson   String
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId])
 }
 
 model WorkspaceNote {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   workspaceId String
   ventureId   String
   body        String
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   venture     Venture   @relation(fields: [ventureId], references: [id], onDelete: Cascade)
 
@@ -1003,82 +1034,82 @@ model WorkspaceNote {
 }
 
 model Alert {
-  id          String   @id @default(cuid())
-  workspaceId String
-  ventureId   String
-  kind        String // RELEASE_PUBLISHED | AUTHORITY_CHANGED | EVIDENCE_CONTRADICTED | REPO_ACTIVITY | MARKET_MOVE
-  thresholdJson String?
-  channels    String   @default("IN_APP")
-  active      Boolean  @default(true)
+  id              String       @id @default(cuid())
+  workspaceId     String
+  ventureId       String
+  kind            String // RELEASE_PUBLISHED | AUTHORITY_CHANGED | EVIDENCE_CONTRADICTED | REPO_ACTIVITY | MARKET_MOVE
+  thresholdJson   String?
+  channels        String       @default("IN_APP")
+  active          Boolean      @default(true)
   lastEvaluatedAt DateTime?
-  createdAt   DateTime @default(now())
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  venture     Venture   @relation(fields: [ventureId], references: [id], onDelete: Cascade)
-  events      AlertEvent[]
+  createdAt       DateTime     @default(now())
+  workspace       Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  venture         Venture      @relation(fields: [ventureId], references: [id], onDelete: Cascade)
+  events          AlertEvent[]
 
   @@index([workspaceId, ventureId])
 }
 
 model AlertEvent {
-  id        String   @id @default(cuid())
-  alertId   String
-  summary   String
+  id          String    @id @default(cuid())
+  alertId     String
+  summary     String
   payloadJson String?
-  createdAt DateTime @default(now())
-  alert     Alert    @relation(fields: [alertId], references: [id], onDelete: Cascade)
-  readAt    DateTime?
+  createdAt   DateTime  @default(now())
+  alert       Alert     @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  readAt      DateTime?
 
   @@index([alertId, createdAt])
 }
 
 model TransactionRecord {
-  id          String   @id @default(cuid())
-  userId      String
-  kind        String   @default("QUOTE_PREVIEW") // QUOTE_PREVIEW | SWAP
-  status      String   @default("PENDING") // PENDING | QUOTED | SIGNED | SUBMITTED | UNCERTAIN | CONFIRMED | FAILED | EXPIRED | REJECTED
-  inputMint   String?
-  outputMint  String?
-  inAmount    String?
-  outAmount   String?
-  slippageBps Int?
+  id             String    @id @default(cuid())
+  userId         String
+  kind           String    @default("QUOTE_PREVIEW") // QUOTE_PREVIEW | SWAP
+  status         String    @default("PENDING") // PENDING | QUOTED | SIGNED | SUBMITTED | UNCERTAIN | CONFIRMED | FAILED | EXPIRED | REJECTED
+  inputMint      String?
+  outputMint     String?
+  inAmount       String?
+  outAmount      String?
+  slippageBps    Int?
   priceImpactPct Float?
-  quoteId     String?
+  quoteId        String?
   quoteExpiresAt DateTime?
-  signature   String?
-  failureReason String?
-  feeBps      Int?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  signature      String?
+  failureReason  String?
+  feeBps         Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@index([userId, createdAt])
 }
 
 model Plan {
-  id          String @id @default(cuid())
-  code        String @unique // EXPLORER | RESEARCHER | PROFESSIONAL | TEAM | ENTERPRISE
-  name        String
+  id                 String  @id @default(cuid())
+  code               String  @unique // EXPLORER | RESEARCHER | PROFESSIONAL | TEAM | ENTERPRISE
+  name               String
   monthlyPriceMicros Int // price as integer micros; configurable data, never hardcoded into entitlement logic
-  currency    String @default("USD")
-  entitlementsJson String // JSON: limits per capability
-  paystackPlanCode String? @unique // Paystack PLN_… mapped by scripts/paystack-setup.ts
-  supportTier String @default("STANDARD") // STANDARD | DEDICATED
-  active      Boolean @default(true)
-  sort        Int @default(0)
+  currency           String  @default("USD")
+  entitlementsJson   String // JSON: limits per capability
+  paystackPlanCode   String? @unique // Paystack PLN_… mapped by scripts/paystack-setup.ts
+  supportTier        String  @default("STANDARD") // STANDARD | DEDICATED
+  active             Boolean @default(true)
+  sort               Int     @default(0)
 }
 
 model Subscription {
-  id          String   @id @default(cuid())
-  workspaceId String
-  planId      String
-  status      String   @default("TRIALING") // TRIALING | ACTIVE | PAST_DUE | CANCELED
-  provider    String   @default("none")   // none | usdc | stripe | paystack
-  providerRef String?                     // provider subscription code or checkout:<reference> fallback
-  providerCustomerRef String?             // Paystack customer code (CUS_…)
-  providerCustomerId  String?             // Paystack numeric customer id as a string
-  currentPeriodEnd DateTime?
-  cancelAtPeriodEnd Boolean @default(false)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                  String    @id @default(cuid())
+  workspaceId         String
+  planId              String
+  status              String    @default("TRIALING") // TRIALING | ACTIVE | PAST_DUE | CANCELED
+  provider            String    @default("none") // none | usdc | stripe | paystack
+  providerRef         String? // provider subscription code or checkout:<reference> fallback
+  providerCustomerRef String? // Paystack customer code (CUS_…)
+  providerCustomerId  String? // Paystack numeric customer id as a string
+  currentPeriodEnd    DateTime?
+  cancelAtPeriodEnd   Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
   @@unique([provider, providerRef])
   @@index([workspaceId])
@@ -1099,21 +1130,21 @@ model BillingWebhookEvent {
 // Hosted Paystack checkout session. Created before the redirect; settlement is
 // only ever driven by a server-side Paystack verification or webhook.
 model BillingCheckout {
-  id               String   @id @default(cuid())
-  reference        String   @unique // FS-<uuid>; sent to Paystack
+  id               String    @id @default(cuid())
+  reference        String    @unique // FS-<uuid>; sent to Paystack
   workspaceId      String
   userId           String
   planCode         String
-  amountSubunit    Int      // USD cents (Paystack subunit)
-  currency         String   @default("USD")
-  status           String   @default("PENDING") // PENDING | SUCCEEDED | FAILED | ABANDONED
-  provider         String   @default("paystack")
-  providerRef      String?  // Paystack transaction id once verified
+  amountSubunit    Int // USD cents (Paystack subunit)
+  currency         String    @default("USD")
+  status           String    @default("PENDING") // PENDING | SUCCEEDED | FAILED | ABANDONED
+  provider         String    @default("paystack")
+  providerRef      String? // Paystack transaction id once verified
   authorizationUrl String?
   failureReason    String?
   paidAt           DateTime?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@index([workspaceId, createdAt])
   @@index([status, createdAt])
@@ -1122,30 +1153,30 @@ model BillingCheckout {
 // One settled billing payment. The ledger is workspace-scoped and doubles as
 // the payment-history/receipt record; no card data is ever stored.
 model BillingPayment {
-  id             String   @id @default(cuid())
-  workspaceId    String
-  checkoutId     String?  @unique
-  provider       String   @default("paystack")
-  providerRef    String   @unique // Paystack transaction id, or legacy usdc:<memo>
-  reference      String
-  planCode       String
-  amountSubunit  Int
-  refundedAmountSubunit Int @default(0) // cumulative processed refunds in USD cents
-  currency       String   @default("USD")
-  status         String   @default("SUCCEEDED") // SUCCEEDED | PARTIALLY_REFUNDED | REFUNDED | DISPUTED | FAILED
-  channel        String?
-  receiptNumber  String?
-  paidAt         DateTime?
-  refundedAt     DateTime?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                    String    @id @default(cuid())
+  workspaceId           String
+  checkoutId            String?   @unique
+  provider              String    @default("paystack")
+  providerRef           String    @unique // Paystack transaction id, or legacy usdc:<memo>
+  reference             String
+  planCode              String
+  amountSubunit         Int
+  refundedAmountSubunit Int       @default(0) // cumulative processed refunds in USD cents
+  currency              String    @default("USD")
+  status                String    @default("SUCCEEDED") // SUCCEEDED | PARTIALLY_REFUNDED | REFUNDED | DISPUTED | FAILED
+  channel               String?
+  receiptNumber         String?
+  paidAt                DateTime?
+  refundedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
   @@index([workspaceId, paidAt])
   @@index([status])
 }
 
 model ApiKey {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   userId      String
   // The workspace whose plan governs this key's monthly quota. Null for keys
   // minted before workspace-scoped metering; those fall back to the user's
@@ -1153,14 +1184,14 @@ model ApiKey {
   workspaceId String?
   name        String
   prefix      String
-  keyHash     String   @unique
-  scopes      String   @default("read:ventures")
+  keyHash     String    @unique
+  scopes      String    @default("read:ventures")
   lastUsedAt  DateTime?
   revokedAt   DateTime?
-  createdAt   DateTime @default(now())
-  user        User     @relation(fields: [userId], references: [id])
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id])
 
-  usage       ApiUsage[]
+  usage ApiUsage[]
 
   @@index([workspaceId])
 }
@@ -1180,36 +1211,36 @@ model ApiUsage {
 // kinds and receives signed POSTs (X-FoundrySignal-Signature: HMAC-SHA256 of
 // "<timestamp>.<raw body>" with the endpoint secret).
 model WebhookEndpoint {
-  id            String   @id @default(cuid())
+  id            String            @id @default(cuid())
   workspaceId   String
   url           String
   description   String?
-  secret        String   // per-endpoint signing secret (whsec_…); shown once at creation
-  eventKinds    String   @default("[]") // JSON array of subscribed kinds; [] = all
-  active        Boolean  @default(true)
-  failureCount  Int      @default(0)
+  secret        String // per-endpoint signing secret (whsec_…); shown once at creation
+  eventKinds    String            @default("[]") // JSON array of subscribed kinds; [] = all
+  active        Boolean           @default(true)
+  failureCount  Int               @default(0)
   disabledAt    DateTime?
   lastSuccessAt DateTime?
   lastFailureAt DateTime?
-  createdAt     DateTime @default(now())
+  createdAt     DateTime          @default(now())
   deliveries    WebhookDelivery[]
 
   @@index([workspaceId, active])
 }
 
 model WebhookDelivery {
-  id             String   @id @default(cuid())
+  id             String          @id @default(cuid())
   endpointId     String
-  eventId        String   @unique // idempotency: one delivery row per event per endpoint
+  eventId        String          @unique // idempotency: one delivery row per event per endpoint
   eventKind      String
   payloadJson    String
-  status         String   @default("PENDING") // PENDING | DELIVERED | FAILED | DEAD
-  attempts       Int      @default(0)
+  status         String          @default("PENDING") // PENDING | DELIVERED | FAILED | DEAD
+  attempts       Int             @default(0)
   responseStatus Int?
   lastError      String?
-  nextAttemptAt  DateTime @default(now())
+  nextAttemptAt  DateTime        @default(now())
   deliveredAt    DateTime?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime        @default(now())
   endpoint       WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
 
   @@index([status, nextAttemptAt])
@@ -1219,23 +1250,23 @@ model WebhookDelivery {
 // ─── Jobs ─────────────────────────────────────────────────────────────
 
 model JobRecord {
-  id             String   @id @default(cuid())
-  queue          String   @default("default")
+  id             String    @id @default(cuid())
+  queue          String    @default("default")
   kind           String
-  idempotencyKey String   @unique
+  idempotencyKey String    @unique
   payloadJson    String
-  status         String   @default("QUEUED") // QUEUED | RUNNING | COMPLETED | FAILED | DEAD
-  attempts       Int      @default(0)
-  maxAttempts    Int      @default(5)
-  priority       Int      @default(0)
-  runAt          DateTime @default(now())
+  status         String    @default("QUEUED") // QUEUED | RUNNING | COMPLETED | FAILED | DEAD
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  priority       Int       @default(0)
+  runAt          DateTime  @default(now())
   leasedUntil    DateTime?
-  timeoutMs      Int      @default(60000)
+  timeoutMs      Int       @default(60000)
   failureClass   String? // TRANSIENT | PERMANENT
   lastError      String?
   startedAt      DateTime?
   finishedAt     DateTime?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime  @default(now())
   logsJson       String?
 
   @@index([status, priority, runAt])

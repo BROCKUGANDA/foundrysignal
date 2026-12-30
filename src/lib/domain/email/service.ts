@@ -102,6 +102,31 @@ export async function sendWorkspaceInvitationEmail(email: string, token: string,
   });
 }
 
+export interface ContactMessageInput {
+  name: string;
+  email: string;
+  topic: string;
+  subject: string;
+  message: string;
+}
+
+/** Sends a website contact/enterprise inquiry to the support inbox. */
+export async function sendContactEmail(input: ContactMessageInput): Promise<EmailResult> {
+  const inbox = (process.env.CONTACT_INBOX ?? process.env.SUPPORT_EMAIL ?? "product@foundrysignal.aiazimara.com").trim();
+  const safeSubject = input.subject.replace(/[\r\n]+/g, " ").trim().slice(0, 180) || "Website inquiry";
+  const plainSubject = `[FoundrySignal ${input.topic}] ${safeSubject}`;
+  const safeName = escapeHtml(input.name);
+  const safeEmail = escapeHtml(input.email);
+  const safeTopic = escapeHtml(input.topic);
+  const safeMessage = escapeHtml(input.message).replace(/\n/g, "<br>");
+  return sendEmail({
+    to: inbox,
+    subject: plainSubject,
+    html: `<p><strong>Topic:</strong> ${safeTopic}</p><p><strong>From:</strong> ${safeName} &lt;${safeEmail}&gt;</p><p><strong>Subject:</strong> ${escapeHtml(safeSubject)}</p><hr><p>${safeMessage}</p>`,
+    text: `Topic: ${input.topic}\nFrom: ${input.name} <${input.email}>\nSubject: ${safeSubject}\n\n${input.message}`,
+  });
+}
+
 export function hashToken(token: string): string {
   return sha256(token);
 }

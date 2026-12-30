@@ -24,9 +24,18 @@ interface ApiKeyRow {
 
 interface ApiUsageReport {
   windowDays: number;
+  since: string;
   totalCalls: number;
   limit: number;
   remaining: number | null;
+  keys: Array<{
+    keyId: string;
+    name: string;
+    prefix: string;
+    totalCalls: number;
+    byStatusClass: Record<string, number>;
+    topEndpoints: Array<{ endpoint: string; calls: number }>;
+  }>;
 }
 
 interface WebhookRow {
@@ -35,11 +44,12 @@ interface WebhookRow {
   description: string | null;
   eventKinds: string[];
   active: boolean;
+  disabledAt?: string | null;
   failureCount: number;
   lastSuccessAt: string | null;
   lastFailureAt: string | null;
   createdAt: string;
-  recentDeliveries: Array<{ id: string; eventKind: string; status: string; attempts: number; responseStatus: number | null; createdAt: string }>;
+  recentDeliveries: Array<{ id: string; eventKind: string; status: string; attempts: number; responseStatus: number | null; lastError?: string | null; nextAttemptAt?: string; createdAt: string }>;
 }
 
 const SCOPES = ["read:ventures", "read:markets", "read:networks", "read:research"] as const;
@@ -53,8 +63,9 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
   const entitlements = useEntitlements();
   const integrationAccess = entitlements.data ? hasPaidIntegrationAccess(entitlements.data.entitlements) : false;
   const locked = entitlements.data ? !integrationAccess : false;
+  const [usageDays, setUsageDays] = useState("30");
   const keys = useQuery({ queryKey: ["api-keys"], queryFn: () => api.get<ApiKeyRow[]>("/api/v1/dev/keys"), enabled: integrationAccess });
-  const usage = useQuery({ queryKey: ["api-usage"], queryFn: () => api.get<ApiUsageReport>("/api/v1/dev/usage"), enabled: integrationAccess });
+  const usage = useQuery({ queryKey: ["api-usage", usageDays], queryFn: () => api.get<ApiUsageReport>(`/api/v1/dev/usage?days=${usageDays}`), enabled: integrationAccess });
   const hooks = useQuery({ queryKey: ["webhook-endpoints"], queryFn: () => api.get<WebhookRow[]>("/api/v1/webhooks"), enabled: integrationAccess });
 
   const [keyName, setKeyName] = useState("");
@@ -70,6 +81,7 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
       setRevealedKey(data.plaintext);
       setKeyName("");
       void qc.invalidateQueries({ queryKey: ["api-keys"] });
+      void qc.invalidateQueries({ queryKey: ["api-usage"] });
     },
     onError: (e) => toast.apiError("API key not created", e),
   });
@@ -79,6 +91,7 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
     onSuccess: () => {
       toast.success("API key revoked");
       void qc.invalidateQueries({ queryKey: ["api-keys"] });
+      void qc.invalidateQueries({ queryKey: ["api-usage"] });
     },
     onError: (e) => toast.apiError("API key not revoked", e),
   });
@@ -104,9 +117,21 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
   });
 
   const testHook = useMutation({
-    mutationFn: (id: string) => api.post(`/api/v1/webhooks/${id}/test`, {}),
-    onSuccess: () => toast.success("Test delivery queued"),
+    mutationFn: (id: string) => api.post<{ queued: boolean; deliveryId: string }>(`/api/v1/webhooks/${id}/test`, {}),
+    onSuccess: () => {
+      toast.success("Test delivery queued");
+      void qc.invalidateQueries({ queryKey: ["webhook-endpoints"] });
+    },
     onError: (e) => toast.apiError("Test delivery not queued", e),
+  });
+
+  const toggleHook = useMutation({
+    mutationFn: (input: { id: string; active: boolean }) => api.patch(`/api/v1/webhooks/${input.id}`, { active: input.active }),
+    onSuccess: (_data, input) => {
+      toast.success(input.active ? "Webhook endpoint enabled" : "Webhook endpoint disabled");
+      void qc.invalidateQueries({ queryKey: ["webhook-endpoints"] });
+    },
+    onError: (e) => toast.apiError("Webhook endpoint not updated", e),
   });
 
   const toggle = (list: string[], value: string, set: (next: string[]) => void) =>
@@ -128,9 +153,55 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
           </Card>
         )}
         {usage.data && (
-          <div className="rounded-md border border-[var(--fs-border)] bg-surface-2 px-3 py-2 text-2xs text-ink-muted">
-            Workspace API usage: <span className="fs-data text-ink">{usage.data.totalCalls}</span> /{" "}
-            <span className="fs-data text-ink">{usage.data.limit === -1 ? "Unlimited" : usage.data.limit}</span> calls in the last {usage.data.windowDays} days
+          <div className="flex flex-col gap-3 rounded-md border border-[var(--fs-border)] bg-surface-2 px-3 py-2 text-2xs text-ink-muted">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Workspace API usage: <span className="fs-data text-ink">{usage.data.totalCalls}</span> /{" "}
+                <span className="fs-data text-ink">{usage.data.limit === -1 ? "Unlimited" : usage.data.limit}</span> calls in the last {usage.data.windowDays} days
+              </span>
+              <select
+                aria-label="Usage window"
+                className="rounded border border-[var(--fs-border-strong)] bg-surface px-2 py-1 text-2xs text-ink"
+                value={usageDays}
+                onChange={(e) => setUsageDays(e.target.value)}
+              >
+                <option value="7">7 days</option>
+                <option value="30">30 days</option>
+                <option value="90">90 days</option>
+              </select>
+            </div>
+            {usage.data.keys.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-2xs">
+                  <thead className="fs-data text-ink-faint">
+                    <tr>
+                      <th className="pr-3 py-1 font-medium">Key</th>
+                      <th className="pr-3 py-1 font-medium">Calls</th>
+                      <th className="pr-3 py-1 font-medium">Status classes</th>
+                      <th className="py-1 font-medium">Top endpoints</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {usage.data.keys.map((k) => (
+                      <tr key={k.keyId} className="border-t border-[var(--fs-border)]">
+                        <td className="pr-3 py-1.5 text-ink">{k.name} <span className="fs-data text-ink-faint">{k.prefix}…</span></td>
+                        <td className="pr-3 py-1.5 fs-data text-ink">{k.totalCalls}</td>
+                        <td className="pr-3 py-1.5 fs-data text-ink-faint">
+                          {Object.entries(k.byStatusClass).length > 0
+                            ? Object.entries(k.byStatusClass).map(([cls, n]) => `${cls}:${n}`).join(" ")
+                            : "—"}
+                        </td>
+                        <td className="py-1.5 fs-data text-ink-faint">
+                          {k.topEndpoints.length > 0
+                            ? k.topEndpoints.slice(0, 3).map((e) => `${e.endpoint} (${e.calls})`).join(" · ")
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
         {integrationAccess && keys.isLoading && <LoadingState rows={2} label="API keys loading" />}
@@ -214,9 +285,17 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
                       </div>
                     </div>
                     {canManage && (
-                      <div className="flex gap-2">
-                        <Button size="sm" variant="outline" loading={testHook.isPending} onClick={() => testHook.mutate(h.id)}>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="outline" loading={testHook.isPending && testHook.variables === h.id} onClick={() => testHook.mutate(h.id)}>
                           Test
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={toggleHook.isPending && toggleHook.variables?.id === h.id}
+                          onClick={() => toggleHook.mutate({ id: h.id, active: !h.active })}
+                        >
+                          {h.active ? "Disable" : "Enable"}
                         </Button>
                         <Button size="sm" variant="outline" loading={deleteHook.isPending} onClick={() => deleteHook.mutate(h.id)}>
                           Remove
@@ -229,6 +308,7 @@ export function DeveloperSettings({ canManage }: { canManage: boolean }) {
                       {h.recentDeliveries.map((d) => (
                         <li key={d.id}>
                           {d.eventKind} · {d.status} · attempt {d.attempts} · {d.responseStatus ?? "no response"} · {shortDate(d.createdAt)}
+                          {d.lastError ? ` · ${d.lastError}` : ""}
                         </li>
                       ))}
                     </ul>

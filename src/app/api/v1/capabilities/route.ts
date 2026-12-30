@@ -2,7 +2,7 @@ import { handler, ok } from "@/lib/contracts/http";
 import { getTradingReadiness } from "@/lib/domain/trading/gates";
 import { getPaystackStatus } from "@/lib/domain/billing/paystack";
 import { isAiConfigured } from "@/lib/providers/ai";
-import { ssoConfigured } from "@/lib/auth/sso";
+import { oidcConfigured, samlConfigured, ssoProtocol } from "@/lib/auth/sso";
 import { db } from "@/lib/db";
 import { resolveSession } from "@/lib/auth/session";
 import { EvmAdapter } from "@/lib/providers/evm";
@@ -105,11 +105,17 @@ export const GET = handler(async ({ requestId }) => {
       };
     })(),
     sso: (() => {
-      const available = ssoConfigured();
+      const protocol = ssoProtocol();
+      const available = protocol !== null;
+      const requiredEnv = [
+        ...(oidcConfigured() ? [] : ["SSO_ISSUER_URL/SSO_CLIENT_ID/SSO_CLIENT_SECRET"]),
+        ...(samlConfigured() ? [] : ["SAML_ENTRYPOINT_URL/SAML_ISSUER/SAML_IDP_CERT"]),
+      ];
       return {
         available,
-        level: available ? "CONFIGURED_OIDC" : "NOT_CONFIGURED",
-        requiredEnv: available ? [] : ["SSO_ISSUER_URL", "SSO_CLIENT_ID", "SSO_CLIENT_SECRET"],
+        level: !available ? "NOT_CONFIGURED" : protocol === "SAML" ? "CONFIGURED_SAML" : "CONFIGURED_OIDC",
+        protocol,
+        requiredEnv: available ? [] : requiredEnv,
       };
     })(),
     mfa: (() => {
@@ -139,7 +145,7 @@ export const GET = handler(async ({ requestId }) => {
           email: { available: capabilities.email.available },
           oauth: { available: capabilities.oauth.available, providers: capabilities.oauth.providers },
           aiResearch: { available: capabilities.aiResearch.available },
-          sso: { available: capabilities.sso.available },
+          sso: { available: capabilities.sso.available, protocol: capabilities.sso.protocol },
         },
         requestId
       ),

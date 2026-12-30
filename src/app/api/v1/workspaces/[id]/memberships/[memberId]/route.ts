@@ -74,3 +74,84 @@ export const PATCH = handler(async ({ req, requestId }) => {
 
   return { payload: ok({ id: updated.id, userId: updated.userId, workspaceId: updated.workspaceId, role: updated.role }, requestId) };
 });
+
+/**
+ * Removes a workspace member. A member may leave their own workspace; removing
+ * someone else requires ADMIN+ (and Team rolePermissions). The last OWNER can
+ * never be removed, and leaving the only workspace is blocked.
+ */
+export const DELETE = handler(async ({ req, requestId }) => {
+  const ctx = await requireAuth();
+  const parts = req.nextUrl.pathname.split("/").filter(Boolean);
+  // /api/v1/workspaces/{id}/memberships/{memberId}
+  const workspaceId = parts[3];
+  const memberId = parts[5];
+  if (!workspaceId || !memberId) {
+    throw new ApiHttpError("VALIDATION_FAILED", "Workspace id and member id are required.", false);
+  }
+  if (workspaceId !== ctx.workspaceId) {
+    throw new ApiHttpError("FORBIDDEN", "Resource belongs to a different workspace.", false);
+  }
+  const preliminary = await db.membership.findUnique({ where: { id: memberId } });
+  if (!preliminary || preliminary.workspaceId !== workspaceId) {
+    throw new ApiHttpError("NOT_FOUND", "Membership not found.", false);
+  }
+  const isSelf = preliminary.userId === ctx.userId;
+  if (!isSelf) {
+    requireWorkspaceRole(ctx, "ADMIN");
+    await requireEntitlement(ctx, "rolePermissions", "Team roles and removal require the Team plan.");
+  }
+
+  const outcome = await withWorkspaceLock(workspaceId, async (tx) => {
+    const membership = await tx.membership.findUnique({ where: { id: memberId } });
+    if (!membership || membership.workspaceId !== workspaceId) {
+      throw new ApiHttpError("NOT_FOUND", "Membership not found.", false);
+    }
+    if (!isSelf && ctx.workspaceRole === "ADMIN" && membership.role !== "ANALYST" && membership.role !== "VIEWER") {
+      throw new ApiHttpError("FORBIDDEN", "ADMIN can only remove ANALYST/VIEWER memberships.", false);
+    }
+    if (membership.role === "OWNER") {
+      const owners = await tx.membership.count({ where: { workspaceId, role: "OWNER" } });
+      if (owners <= 1) {
+        throw new ApiHttpError("CONFLICT", "Refusing to remove the last OWNER of this workspace. Transfer ownership first.", false);
+      }
+    }
+    let nextWorkspaceId: string | null = null;
+    if (isSelf) {
+      const other = await tx.membership.findFirst({
+        where: { userId: ctx.userId, NOT: { id: membership.id } },
+        orderBy: { createdAt: "asc" },
+        select: { workspaceId: true },
+      });
+      if (!other) {
+        throw new ApiHttpError("CONFLICT", "You cannot leave your only workspace.", false);
+      }
+      nextWorkspaceId = other.workspaceId;
+    }
+    await tx.membership.delete({ where: { id: membership.id } });
+    if (isSelf && nextWorkspaceId) {
+      await tx.session.updateMany({
+        where: { id: ctx.session.sessionId },
+        data: { activeWsId: nextWorkspaceId },
+      });
+    }
+    return { removedUserId: membership.userId, role: membership.role, nextWorkspaceId };
+  });
+
+  await recordAudit({
+    actorId: ctx.userId,
+    workspaceId,
+    action: isSelf ? "WORKSPACE_LEAVE" : "WORKSPACE_MEMBERSHIP_REMOVE",
+    targetType: "MEMBERSHIP",
+    targetId: memberId,
+    summary: isSelf ? "Member left the workspace" : `Member removed (${outcome.role})`,
+    metadata: { workspaceId, userId: outcome.removedUserId, role: outcome.role, self: isSelf },
+  });
+
+  return {
+    payload: ok(
+      { removed: true, self: isSelf, userId: outcome.removedUserId, nextWorkspaceId: outcome.nextWorkspaceId },
+      requestId,
+    ),
+  };
+});

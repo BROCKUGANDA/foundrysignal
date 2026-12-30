@@ -12,6 +12,7 @@ import { api, type AccountState, type SessionState } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
 import { pathToSection, titleForSection } from "@/lib/client/routes";
 import { TERMS_VERSION } from "@/lib/contracts/terms";
+import { safeNextPath } from "@/lib/contracts/redirect";
 import { AuthView } from "@/components/fs/auth-view";
 import { AcceptInviteView } from "@/components/fs/accept-invite";
 import { TermsConsent } from "@/components/fs/terms-consent";
@@ -157,6 +158,7 @@ function FoundrySignalRouter() {
   });
 
   const authenticated = session.data?.authenticated === true;
+  const authNext = match?.section === "auth" ? safeNextPath(match.params.next) : null;
 
   // Unread alert badge for the shell — real data from the alerts event feed,
   // capped at 99. On error the badge stays hidden (0) and the failure is logged.
@@ -216,13 +218,25 @@ function FoundrySignalRouter() {
     (next: AccountState) => {
       setAccount(next);
       qc.invalidateQueries();
-      // Keep a deep link that sent the visitor through auth (for example
-      // /settings?checkout=TEAM or a shared research run); /auth itself lands
-      // on the workspace dashboard.
+      if (authNext) {
+        // Preserve the validated post-auth target (pricing checkout deep link,
+        // invited workspace, shared run). Same-origin path validated above.
+        window.location.assign(authNext);
+        return;
+      }
+      // /auth itself lands on the workspace dashboard; other deep links stay put.
       if (!match || match.section === "auth") navigate("dashboard");
     },
-    [qc, navigate, match],
+    [qc, navigate, match, authNext],
   );
+
+  // A signed-in visitor following a conversion link such as
+  // /auth?next=/settings?checkout=TEAM goes straight to the validated target.
+  React.useEffect(() => {
+    if (!authenticated || !authNext || !account) return;
+    if (!account.termsAccepted || account.termsVersion !== TERMS_VERSION) return;
+    window.location.replace(authNext);
+  }, [authenticated, authNext, account]);
 
   const onLogout = React.useCallback(async () => {
     await api.post("/api/v1/auth/logout").catch(() => undefined);
@@ -324,6 +338,10 @@ function FoundrySignalRouter() {
         </div>
       </>
     );
+  }
+
+  if (authenticated && authNext && account && account.termsAccepted && account.termsVersion === TERMS_VERSION) {
+    return <BootSplash label="Opening your destination" hint="Finishing sign-in" />;
   }
 
   if (!account) {

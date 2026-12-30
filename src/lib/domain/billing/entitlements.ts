@@ -68,7 +68,9 @@ export function isEntitled(entitlements: Entitlements, key: string): boolean {
 
 /** API/integration access (developer keys + outbound webhooks). */
 export function hasPaidIntegrationAccess(entitlements: Entitlements): boolean {
-  return planLimit(entitlements, "apiAccess") > 0 && planLimit(entitlements, "apiMonthlyCalls") > 0;
+  // apiAccess is a boolean capability; planLimit(true) is -1 (unlimited), so
+  // use the capability check rather than comparing the limit to > 0.
+  return isEntitled(entitlements, "apiAccess") && planLimit(entitlements, "apiMonthlyCalls") > 0;
 }
 
 /** Dossier visibility capability: only an explicit FULL grants private dossiers. */

@@ -124,8 +124,8 @@ export const POST = handler(async ({ req, requestId }) => {
     action: "TRADING_EXECUTION",
     targetType: "TransactionRecord",
     targetId: record.id,
-    summary: `Swap execution ${status}${execution.signature ? ` · sig ${execution.signature.slice(0, 16)}…` : ""}`,
-    metadata: { intentId, walletAddress, providerStatus: execution.status, providerCode: execution.code, signature: execution.signature, feeBps: intent.feeBps, chargedOn: status === "CONFIRMED" ? "transaction" : "none" },
+    summary: `Swap execution ${outcome.status}${execution.signature ? ` · sig ${execution.signature.slice(0, 16)}…` : ""}`,
+    metadata: { intentId, walletAddress, providerStatus: execution.status, providerCode: execution.code, signature: execution.signature, feeBps: intent.feeBps, chargedOn: outcome.status === "CONFIRMED" ? "transaction" : "none" },
   });
 
   return {

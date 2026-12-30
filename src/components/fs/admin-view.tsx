@@ -87,6 +87,8 @@ interface DisputeRow {
   kind: string;
   statement: string;
   resolution: string;
+  resolutionNote: string | null;
+  resolvedAt: string | null;
   createdAt: string;
   claimId: string | null;
   claimStatement: string | null;
@@ -513,6 +515,11 @@ function PlatformUsersSection({ platformRole }: { platformRole: string }) {
                         ))}
                         {u.workspaces.length === 0 && <span className="text-2xs text-ink-faint">—</span>}
                       </div>
+                      {u.workspaces.length > 0 && (
+                        <div className="fs-data mt-1 max-w-48 truncate text-2xs text-ink-faint" title={u.workspaces.map((w) => `${w.name}: ${w.id}`).join("\n")}>
+                          {u.workspaces[0].id}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell mono className="text-ink-faint">
                       {new Date(u.createdAt).toLocaleDateString()}
@@ -691,11 +698,20 @@ function InvitationsSection() {
 
 /** Open disputes/corrections raised against claims — MODERATOR or
  * PLATFORM_ADMIN can mark them resolved. */
+const DISPUTE_FILTERS = [
+  { value: "OPEN", label: "Open" },
+  { value: "ALL", label: "All" },
+  { value: "RESOLVED", label: "Resolved" },
+  { value: "UPHELD", label: "Upheld" },
+  { value: "REJECTED", label: "Rejected" },
+];
+
 function DisputesSection() {
   const qc = useQueryClient();
+  const [filter, setFilter] = useState("OPEN");
   const disputes = useQuery({
-    queryKey: ["admin-disputes", "open"],
-    queryFn: () => api.get<DisputeRow[]>("/api/v1/admin/disputes?resolution=OPEN"),
+    queryKey: ["admin-disputes", filter],
+    queryFn: () => api.get<DisputeRow[]>(`/api/v1/admin/disputes?resolution=${encodeURIComponent(filter)}`),
     retry: 1,
   });
 
@@ -707,13 +723,16 @@ function DisputesSection() {
       }),
     onSuccess: () => {
       toast.success("Dispute resolved and audit-logged");
-      qc.invalidateQueries({ queryKey: ["admin-disputes", "open"] });
+      void qc.invalidateQueries({ queryKey: ["admin-disputes"] });
     },
     onError: (e) => toast.apiError("Dispute not resolved", e),
   });
 
   return (
-    <SectionShell title="Open disputes & corrections" glyph="risk" id="fs-disputes">
+    <SectionShell title="Disputes & corrections" glyph="risk" id="fs-disputes">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Select size="sm" aria-label="Dispute status filter" value={filter} onValueChange={setFilter} options={DISPUTE_FILTERS} className="w-40" />
+      </div>
       {disputes.isLoading && <LoadingState rows={2} label="Disputes loading" />}
       {disputes.isError && (
         <ErrorState
@@ -723,7 +742,7 @@ function DisputesSection() {
         />
       )}
       {disputes.data && disputes.data.length === 0 && (
-        <EmptyState compact glyph="evidence" title="No open disputes" description="Claims disputes raised by analysts appear here until resolved." />
+        <EmptyState compact glyph="evidence" title="No disputes" description="Claims disputes raised by analysts appear here with their resolution status." />
       )}
       {disputes.data && disputes.data.length > 0 && (
         <ul className="flex flex-col gap-2">
@@ -757,6 +776,9 @@ function DisputeItem({
   return (
     <li className="rounded-lg border border-[var(--fs-border)] bg-surface p-4">
       <div className="flex flex-wrap items-center gap-2 text-2xs">
+        <Badge tone={dispute.resolution === "OPEN" ? "warning" : "success"} dot>
+          {dispute.resolution.toLowerCase()}
+        </Badge>
         <Badge tone="info" dot>
           {dispute.kind}
         </Badge>
@@ -770,6 +792,13 @@ function DisputeItem({
         </p>
       )}
       <p className="mt-1.5 text-xs leading-relaxed text-ink">{dispute.statement}</p>
+      {dispute.resolution !== "OPEN" && (
+        <div className="mt-2 rounded-md border border-[var(--fs-border)] bg-surface-2 px-2.5 py-2 text-2xs text-ink-muted">
+          Resolved{dispute.resolvedAt ? ` ${new Date(dispute.resolvedAt).toLocaleDateString()}` : ""}
+          {dispute.resolutionNote ? ` — ${dispute.resolutionNote}` : ""}
+        </div>
+      )}
+      {dispute.resolution === "OPEN" && (
       <div className="mt-3 flex flex-wrap items-end gap-2">
         <Field id={`fs-dispute-note-${dispute.id}`} label="Resolution note">
           {(props) => (
@@ -794,6 +823,7 @@ function DisputeItem({
           Apply
         </Button>
       </div>
+      )}
     </li>
   );
 }
@@ -810,12 +840,28 @@ interface AdminBillingSummary {
   webhookFailures: number;
 }
 
+interface AdminWorkspaceRow {
+  id: string;
+  name: string;
+  kind: string;
+  members: number;
+  ventures: number;
+  researchRuns: number;
+  plan: { code: string; name: string } | null;
+  subscription: { status: string; cancelAtPeriodEnd: boolean; currentPeriodEnd: string | null } | null;
+}
+
 function BillingOverviewSection() {
   const qc = useQueryClient();
   const billing = useQuery({
     queryKey: ["admin-billing"],
     queryFn: () => api.get<AdminBillingSummary>("/api/v1/admin/billing"),
     refetchInterval: 30_000,
+  });
+  const workspaces = useQuery({
+    queryKey: ["admin-workspaces"],
+    queryFn: () => api.get<AdminWorkspaceRow[]>("/api/v1/admin/workspaces"),
+    retry: 1,
   });
   const [workspaceId, setWorkspaceId] = React.useState("");
   const [planCode, setPlanCode] = React.useState("RESEARCHER");
@@ -833,6 +879,7 @@ function BillingOverviewSection() {
     onSuccess: () => {
       toast.success("Billing action applied");
       void qc.invalidateQueries({ queryKey: ["admin-billing"] });
+      void qc.invalidateQueries({ queryKey: ["admin-workspaces"] });
       setReason("");
     },
     onError: (e) => toast.apiError("Billing action failed", e),
@@ -864,11 +911,27 @@ function BillingOverviewSection() {
               <div className="fs-label">Manual plan control</div>
               <p className="text-2xs text-ink-muted">Grant or revoke a workspace plan (manual entitlement override). All actions are audited.</p>
               <div className="grid gap-2 sm:grid-cols-2">
-                <Input value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} placeholder="Workspace ID" aria-label="Workspace ID" />
+                <div>
+                  <Input value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} placeholder="Workspace ID or pick below" aria-label="Workspace ID" list="fs-admin-workspace-list" />
+                  <datalist id="fs-admin-workspace-list">
+                    {(workspaces.data ?? []).map((w) => (
+                      <option key={w.id} value={w.id}>{w.name} · {w.plan?.code ?? "EXPLORER"}</option>
+                    ))}
+                  </datalist>
+                </div>
                 <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required)" aria-label="Reason" />
                 <Select value={planCode} onValueChange={setPlanCode} options={[{value:"RESEARCHER",label:"Researcher"},{value:"PROFESSIONAL",label:"Professional"},{value:"TEAM",label:"Team"},{value:"ENTERPRISE",label:"Enterprise"}]} aria-label="Plan code" />
                 <Input value={months} onChange={(e) => setMonths(e.target.value)} placeholder="Months (blank = no expiry)" aria-label="Months" />
               </div>
+              {(() => {
+                const selected = workspaces.data?.find((w) => w.id === workspaceId.trim());
+                return selected ? (
+                  <p className="text-2xs text-ink-muted">
+                    Selected: <span className="text-ink">{selected.name}</span> · {selected.kind.toLowerCase()} · plan {selected.plan?.code ?? "EXPLORER"}
+                    {selected.subscription ? ` (${selected.subscription.status.toLowerCase()})` : ""} · {selected.members} member(s) · {selected.ventures} venture(s)
+                  </p>
+                ) : null;
+              })()}
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" disabled={!workspaceId.trim() || reason.trim().length < 8 || grant.isPending} loading={grant.isPending && grant.variables === "grant_plan"} onClick={() => grant.mutate("grant_plan")}>Grant plan</Button>
                 <Button size="sm" variant="outline" disabled={!workspaceId.trim() || reason.trim().length < 8 || grant.isPending} loading={grant.isPending && grant.variables === "revoke_to_explorer"} onClick={() => grant.mutate("revoke_to_explorer")}>Revoke to Explorer</Button>
@@ -904,19 +967,28 @@ interface IssuerSubmissionRow {
   createdAt: string;
 }
 
+const ISSUER_APP_STATUSES = [
+  { value: "PENDING", label: "Pending" },
+  { value: "APPROVED", label: "Approved" },
+  { value: "REJECTED", label: "Rejected" },
+  { value: "REVOKED", label: "Revoked" },
+  { value: "WITHDRAWN", label: "Withdrawn" },
+];
+
 function IssuerReviewSection() {
   const qc = useQueryClient();
   const [note, setNote] = useState("");
+  const [appStatus, setAppStatus] = useState("PENDING");
   const applications = useQuery({
-    queryKey: ["admin-issuer-applications"],
-    queryFn: () => api.get<IssuerApplicationRow[]>("/api/v1/admin/issuer?kind=APPLICATION&status=PENDING"),
+    queryKey: ["admin-issuer-applications", appStatus],
+    queryFn: () => api.get<IssuerApplicationRow[]>(`/api/v1/admin/issuer?kind=APPLICATION&status=${encodeURIComponent(appStatus)}`),
   });
   const submissions = useQuery({
     queryKey: ["admin-issuer-submissions"],
     queryFn: () => api.get<IssuerSubmissionRow[]>("/api/v1/admin/issuer?kind=SUBMISSION&status=PENDING"),
   });
   const decide = useMutation({
-    mutationFn: (input: { target: "application" | "submission"; id: string; status: "APPROVED" | "REJECTED" }) =>
+    mutationFn: (input: { target: "application" | "submission"; id: string; status: "APPROVED" | "REJECTED" | "REVOKED" }) =>
       api.patch(
         input.target === "application" ? `/api/v1/admin/issuer/${input.id}` : `/api/v1/admin/issuer/submissions/${input.id}`,
         { status: input.status, reviewNote: note.trim() || undefined }
@@ -941,8 +1013,11 @@ function IssuerReviewSection() {
             {(props) => <Textarea {...props} value={note} onChange={(e) => setNote(e.target.value)} className="min-h-16" maxLength={2000} />}
           </Field>
           <div>
-            <div className="fs-label mb-2">Pending applications ({apps.length})</div>
-            {apps.length === 0 && <p className="text-xs text-ink-muted">No pending applications.</p>}
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="fs-label">Applications · {appStatus.toLowerCase()} ({apps.length})</div>
+              <Select size="sm" aria-label="Application status filter" value={appStatus} onValueChange={setAppStatus} options={ISSUER_APP_STATUSES} className="w-36" />
+            </div>
+            {apps.length === 0 && <p className="text-xs text-ink-muted">No {appStatus.toLowerCase()} applications.</p>}
             <ul className="flex flex-col gap-2">
               {apps.map((a) => (
                 <li key={a.id} className="rounded-md border border-[var(--fs-border)] bg-surface-2 p-3 text-xs">
@@ -952,8 +1027,15 @@ function IssuerReviewSection() {
                   </div>
                   <p className="mt-1 text-ink-muted">{a.justification}</p>
                   <div className="mt-2 flex gap-2">
-                    <Button size="sm" variant="outline" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "APPROVED" })}>Approve</Button>
-                    <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "REJECTED" })}>Reject</Button>
+                    {a.status === "PENDING" && (
+                      <>
+                        <Button size="sm" variant="outline" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "APPROVED" })}>Approve</Button>
+                        <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "REJECTED" })}>Reject</Button>
+                      </>
+                    )}
+                    {a.status === "APPROVED" && (
+                      <Button size="sm" variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ target: "application", id: a.id, status: "REVOKED" })}>Revoke issuer access</Button>
+                    )}
                   </div>
                 </li>
               ))}
@@ -980,6 +1062,162 @@ function IssuerReviewSection() {
               ))}
             </ul>
           </div>
+        </CardContent>
+      </Card>
+    </SectionShell>
+  );
+}
+
+interface AdminOpsCheck {
+  id: string;
+  title: string;
+  status: "PASS" | "WARN" | "FAIL";
+  detail: string;
+  remediation?: string;
+}
+
+interface AdminOpsStatus {
+  checks: AdminOpsCheck[];
+  ready: boolean;
+  blockers: string[];
+  warnings: string[];
+  cached?: boolean;
+}
+
+const OPS_TONE: Record<string, BadgeTone> = { PASS: "success", WARN: "warning", FAIL: "danger" };
+
+function OperationsSection() {
+  const ops = useQuery({
+    queryKey: ["admin-ops-status"],
+    queryFn: () => api.get<AdminOpsStatus>("/api/v1/ops/status"),
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const readiness = useQuery({
+    queryKey: ["admin-solana-readiness"],
+    queryFn: () => api.get<AdminOpsStatus>("/api/v1/ops/solana-readiness"),
+    refetchInterval: 120_000,
+    retry: 1,
+  });
+  const renderChecks = (title: string, query: typeof ops, id: string) => (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-sm">{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        {query.isLoading && <LoadingState rows={2} label={`${title} loading`} />}
+        {query.isError && (
+          <ErrorState
+            title={`${title} unavailable`}
+            message={(query.error as Error).message}
+            onRetry={() => query.refetch()}
+          />
+        )}
+        {query.data && (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={query.data.ready ? "success" : "warning"} dot>{query.data.ready ? "ready" : "not ready"}</Badge>
+              <span className="text-2xs text-ink-faint">{query.data.blockers.length} blocker(s) · {query.data.warnings.length} warning(s)</span>
+            </div>
+            <ul className="divide-y divide-[var(--fs-border)]">
+              {query.data.checks.map((c) => (
+                <li key={`${id}-${c.id}`} className="flex flex-wrap items-start justify-between gap-2 py-2 text-2xs">
+                  <div className="min-w-0">
+                    <div className="text-ink-secondary">{c.title}</div>
+                    <div className="text-ink-faint">{c.detail}</div>
+                    {c.remediation && <div className="mt-0.5 text-ink-faint">Fix: {c.remediation}</div>}
+                  </div>
+                  <Badge tone={OPS_TONE[c.status] ?? "neutral"} size="sm" dot>{c.status}</Badge>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+  return (
+    <SectionShell title="Operational status" glyph="attestation" id="fs-ops">
+      <div className="grid gap-3 lg:grid-cols-2">
+        {renderChecks("Service checks", ops, "ops")}
+        {renderChecks("Solana mainnet readiness", readiness, "solana")}
+      </div>
+    </SectionShell>
+  );
+}
+
+interface AdminAuditRow {
+  id: string;
+  action: string;
+  summary: string;
+  actor: string;
+  workspaceId: string | null;
+  createdAt: string;
+}
+
+function AdminAuditSection() {
+  const [action, setAction] = useState("");
+  const [actor, setActor] = useState("");
+  const [limit, setLimit] = useState("100");
+  const [applied, setApplied] = useState({ action: "", actor: "", limit: "100" });
+  const params = new URLSearchParams({ limit: applied.limit });
+  if (applied.action.trim()) params.set("action", applied.action.trim());
+  if (applied.actor.trim()) params.set("actor", applied.actor.trim());
+  const queryString = params.toString();
+  const audit = useQuery({
+    queryKey: ["admin-audit", queryString],
+    queryFn: () => api.get<AdminAuditRow[]>(`/api/v1/admin/audit?${queryString}`),
+    retry: 1,
+  });
+  const exportParams = new URLSearchParams();
+  if (applied.action.trim()) exportParams.set("action", applied.action.trim());
+  if (applied.actor.trim()) exportParams.set("actor", applied.actor.trim());
+  exportParams.set("limit", applied.limit);
+  const exportBase = `/api/v1/admin/audit/export?${exportParams.toString()}`;
+  return (
+    <SectionShell title="Audit log (append-only)" glyph="attestation" id="fs-audit">
+      <Card>
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <Field id="audit-filter-action" label="Action contains">
+              {(props) => <Input {...props} value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. BILLING" maxLength={80} />}
+            </Field>
+            <Field id="audit-filter-actor" label="Actor email contains">
+              {(props) => <Input {...props} value={actor} onChange={(e) => setActor(e.target.value)} placeholder="admin@…" maxLength={120} />}
+            </Field>
+            <Field id="audit-filter-limit" label="Limit">
+              {(props) => (
+                <Select
+                  {...props}
+                  value={limit}
+                  onValueChange={setLimit}
+                  options={[{ value: "50", label: "50" }, { value: "100", label: "100" }, { value: "200", label: "200" }]}
+                />
+              )}
+            </Field>
+            <Button size="sm" onClick={() => setApplied({ action, actor, limit })}>Apply filters</Button>
+            <Button size="sm" variant="outline" loading={audit.isFetching} onClick={() => void audit.refetch()}>Refresh</Button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a href={`${exportBase}&format=csv`} download className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary hover:text-ink">Export CSV</a>
+            <a href={`${exportBase}&format=json`} target="_blank" rel="noreferrer" className="fs-press rounded-md border border-[var(--fs-border)] px-2.5 py-1 text-2xs text-ink-secondary hover:text-ink">Export JSON</a>
+          </div>
+          {audit.isLoading && <LoadingState rows={2} label="Audit loading" />}
+          {audit.isError && <ErrorState title="Audit unavailable" message={(audit.error as Error).message} onRetry={() => audit.refetch()} />}
+          {audit.data && audit.data.length === 0 && <p className="py-4 text-center text-xs text-ink-muted">No audit events match these filters.</p>}
+          {audit.data && audit.data.length > 0 && (
+            <ul className="fs-scroll max-h-80 divide-y divide-[var(--fs-border)] overflow-y-auto" aria-label="Audit log">
+              {audit.data.map((a) => (
+                <li key={a.id} className="flex items-baseline gap-3 py-2 text-xs">
+                  <span className="fs-data shrink-0 text-[var(--fs-accent-2)]">{a.action}</span>
+                  <span className="min-w-0 text-ink-secondary">{a.summary}</span>
+                  <span className="fs-data ml-auto shrink-0 text-2xs text-ink-faint">
+                    {a.actor} · {new Date(a.createdAt).toLocaleString()}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </CardContent>
       </Card>
     </SectionShell>
@@ -1044,6 +1282,7 @@ export function AdminView({ platformRole }: { platformRole: string }) {
           <TradingReadinessSection isPlatformAdmin={platformRole === "PLATFORM_ADMIN"} />
 
           <IntegrationsSection integrations={overview.data.integrations} />
+          <OperationsSection />
           {platformRole === "PLATFORM_ADMIN" && <BillingOverviewSection />}
           <IssuerReviewSection />
 
@@ -1136,6 +1375,9 @@ export function AdminView({ platformRole }: { platformRole: string }) {
             )}
           </SectionShell>
 
+          {platformRole === "PLATFORM_ADMIN" ? (
+            <AdminAuditSection />
+          ) : (
           <SectionShell title="Audit log (append-only)" glyph="attestation" id="fs-audit">
             <Card>
               <CardHeader>
@@ -1169,6 +1411,7 @@ export function AdminView({ platformRole }: { platformRole: string }) {
               </CardContent>
             </Card>
           </SectionShell>
+          )}
         </>
       )}
     </div>

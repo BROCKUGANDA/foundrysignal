@@ -34,6 +34,7 @@ import {
  import { useApp } from "@/lib/client/store";
  import { sectionToPath } from "@/lib/client/routes";
  import { hasEntitlement, useEntitlements } from "@/lib/client/entitlements";
+import { ReportShareDialog } from "@/components/fs/report-share";
 
 interface RunState {
   id: string;
@@ -169,6 +170,9 @@ export function ResearchView({ ventureId, runId, account }: { ventureId?: string
   const selectedVentureName = ventures.data?.items.find((v) => v.id === selectedVenture)?.name;
   const noVentures = Boolean(ventures.data && ventures.data.items.length === 0);
   const canCompare = hasEntitlement(entitlements.data?.entitlements, "comparativeResearch");
+  const canShare =
+    hasEntitlement(entitlements.data?.entitlements, "reportExport") &&
+    ["OWNER", "ADMIN", "ANALYST"].includes(account.workspaceRole);
   const compareOptions = (runs.data ?? [])
     .filter((r) => r.id !== runId && r.report)
     .map((r) => ({ value: r.report!.id, label: `${r.report!.title} · ${timeAgo(r.createdAt)}` }));
@@ -312,7 +316,7 @@ export function ResearchView({ ventureId, runId, account }: { ventureId?: string
           )}
 
           {runId && run.data ? (
-            <div className="flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2">
               <CopyLinkButton
                 path={sectionToPath("research", {
                   run: run.data.id,
@@ -324,6 +328,7 @@ export function ResearchView({ ventureId, runId, account }: { ventureId?: string
                 size="sm"
                 showLabel
               />
+              {run.data.report && canShare && <ReportShareDialog reportId={run.data.report.id} />}
             </div>
           ) : null}
 
@@ -407,10 +412,21 @@ export function ResearchView({ ventureId, runId, account }: { ventureId?: string
                                   </Badge>
                                   <span className="text-xs font-medium text-ink">{section.heading}</span>
                                 </div>
-                                {section.after && (
-                                  <p className="mt-1.5 whitespace-pre-wrap text-2xs leading-relaxed text-ink-secondary">
-                                    {section.after}
-                                  </p>
+                                {section.status !== "ADDED" && section.before && (
+                                  <div className="mt-2">
+                                    <div className="fs-label mb-1">Before</div>
+                                    <p className="whitespace-pre-wrap rounded-md border border-[var(--fs-border)] bg-surface p-2 text-2xs leading-relaxed text-ink-faint line-through decoration-[var(--fs-border-strong)]">
+                                      {section.before}
+                                    </p>
+                                  </div>
+                                )}
+                                {section.status !== "REMOVED" && section.after && (
+                                  <div className={section.status === "CHANGED" ? "mt-2" : "mt-1.5"}>
+                                    {section.status === "CHANGED" && <div className="fs-label mb-1">After</div>}
+                                    <p className="whitespace-pre-wrap text-2xs leading-relaxed text-ink-secondary">
+                                      {section.after}
+                                    </p>
+                                  </div>
                                 )}
                               </li>
                             ))}

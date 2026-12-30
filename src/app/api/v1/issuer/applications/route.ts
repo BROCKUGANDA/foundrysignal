@@ -34,11 +34,25 @@ export const GET = handler(async ({ requestId }) => {
     },
   });
   const ventureIds = [...new Set(applications.map((a) => a.ventureId))];
-  const ventures = await db.venture.findMany({
-    where: { id: { in: ventureIds } },
-    select: { id: true, name: true, slug: true },
-  });
+  const [ventures, openDisputes] = await Promise.all([
+    db.venture.findMany({
+      where: { id: { in: ventureIds } },
+      select: { id: true, name: true, slug: true },
+    }),
+    db.disputeRecord.findMany({
+      where: { ventureId: { in: ventureIds }, resolution: "OPEN" },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, ventureId: true, statement: true, kind: true, createdAt: true },
+    }),
+  ]);
   const nameById = new Map(ventures.map((v) => [v.id, v]));
+  const disputesByVenture = new Map<string, Array<{ id: string; statement: string; kind: string; createdAt: string }>>();
+  for (const d of openDisputes) {
+    if (!d.ventureId) continue;
+    const list = disputesByVenture.get(d.ventureId) ?? [];
+    list.push({ id: d.id, statement: d.statement, kind: d.kind, createdAt: d.createdAt.toISOString() });
+    disputesByVenture.set(d.ventureId, list);
+  }
   return {
     payload: ok(
       applications.map((a) => ({
@@ -51,6 +65,7 @@ export const GET = handler(async ({ requestId }) => {
         reviewNote: a.reviewNote,
         reviewedAt: a.reviewedAt?.toISOString() ?? null,
         createdAt: a.createdAt.toISOString(),
+        openDisputes: disputesByVenture.get(a.ventureId) ?? [],
         submissions: a.submissions.map((s) => ({
           id: s.id,
           kind: s.kind,
@@ -78,7 +93,7 @@ export const POST = handler(async ({ req, requestId }) => {
   const existing = await db.issuerApplication.findUnique({
     where: { ventureId_userId: { ventureId: venture.id, userId: ctx.userId } },
   });
-  if (existing && existing.status !== "REJECTED" && existing.status !== "REVOKED") {
+  if (existing && existing.status !== "REJECTED" && existing.status !== "REVOKED" && existing.status !== "WITHDRAWN") {
     throw new ApiHttpError("CONFLICT", `You already have a ${existing.status.toLowerCase()} application for this venture.`, false);
   }
 

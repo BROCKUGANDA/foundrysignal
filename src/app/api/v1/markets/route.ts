@@ -5,6 +5,7 @@ import { JupiterAdapter } from "@/lib/providers/jupiter";
 import { ProviderError } from "@/lib/providers/framework";
 import { isValidSolanaAddress } from "@/lib/providers/solana";
 import { resolveVentureAccess } from "@/lib/domain/ventures/access";
+import { getTradingReadiness } from "@/lib/domain/trading/gates";
 import { z } from "zod";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -98,6 +99,7 @@ export const POST = handler(async ({ req, requestId }) => {
     },
   });
 
+  const readiness = await getTradingReadiness();
   return {
     payload: ok(
       {
@@ -111,9 +113,11 @@ export const POST = handler(async ({ req, requestId }) => {
         priceImpactPct: quote.priceImpactPct,
         expiresAt: record.quoteExpiresAt?.toISOString(),
         execution: {
-          allowed: false,
-          code: "EXECUTION_GATED",
-          note: "Execution is disabled pending product, jurisdiction, provider and security review. Quotes are provided for research preview only.",
+          allowed: readiness.executionAllowed,
+          code: readiness.executionAllowed ? "EXECUTION_ENABLED" : "EXECUTION_GATED",
+          note: readiness.executionAllowed
+            ? "Release gates are clear. Record this quote as an order intent, then prepare a wallet-bound transaction to sign client-side."
+            : `Execution is disabled — ${readiness.blockReason}. Quotes are provided for research preview only.`,
         },
       },
       requestId

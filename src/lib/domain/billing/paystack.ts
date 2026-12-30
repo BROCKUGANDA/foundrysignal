@@ -701,10 +701,9 @@ export async function disablePaystackSubscription(code: string): Promise<void> {
   }
 }
 
-/** Resolves the remote subscription code for a local row and disables it. */
-export async function disablePaystackSubscriptionForLocal(subscriptionId: string): Promise<boolean> {
-  const sub = await db.subscription.findUnique({ where: { id: subscriptionId } });
-  if (!sub || sub.provider !== BILLING_PROVIDER) return false;
+async function resolvePaystackCodeForLocal(
+  sub: Pick<Subscription, "planId" | "providerRef" | "providerCustomerId" | "providerCustomerRef">,
+): Promise<string | null> {
   let code = sub.providerRef && !sub.providerRef.startsWith("checkout:") ? sub.providerRef : null;
   if (!code) {
     const plan = await db.plan.findUnique({ where: { id: sub.planId } });
@@ -717,6 +716,23 @@ export async function disablePaystackSubscriptionForLocal(subscriptionId: string
       code = remote?.code ?? null;
     }
   }
+  return code;
+}
+
+/** Disables the remote Paystack subscription without changing local entitlement. */
+export async function disableRemotePaystackSubscriptionForLocal(subscriptionId: string): Promise<boolean> {
+  const sub = await db.subscription.findUnique({ where: { id: subscriptionId } });
+  if (!sub || sub.provider !== BILLING_PROVIDER) return false;
+  const code = await resolvePaystackCodeForLocal(sub);
+  if (code) await disablePaystackSubscription(code);
+  return true;
+}
+
+/** Resolves the remote subscription code for a local row and disables it. */
+export async function disablePaystackSubscriptionForLocal(subscriptionId: string): Promise<boolean> {
+  const sub = await db.subscription.findUnique({ where: { id: subscriptionId } });
+  if (!sub || sub.provider !== BILLING_PROVIDER) return false;
+  const code = await resolvePaystackCodeForLocal(sub);
   if (code) await disablePaystackSubscription(code);
   await db.subscription.updateMany({
     where: { id: sub.id },
@@ -727,15 +743,17 @@ export async function disablePaystackSubscriptionForLocal(subscriptionId: string
 
 async function queueSubscriptionDisable(
   sub: Pick<Subscription, "id" | "workspaceId" | "provider" | "providerRef">,
-  reason: string
+  reason: string,
+  opts?: { delayMs?: number; keySuffix?: string }
 ): Promise<void> {
   if (sub.provider !== BILLING_PROVIDER) return;
-  const idempotencyKey = `billing-disable-${sub.id}-${sub.providerRef ?? "fallback"}`;
+  const idempotencyKey = `billing-disable-${sub.id}-${sub.providerRef ?? "fallback"}${opts?.keySuffix ? `-${opts.keySuffix}` : ""}`;
   try {
     await enqueue({
       kind: "billing_disable_subscription",
       idempotencyKey,
       payload: { subscriptionId: sub.id, reason },
+      delayMs: opts?.delayMs,
       maxAttempts: 5,
       timeoutMs: 120_000,
     });
@@ -1246,6 +1264,15 @@ async function syncSubscriptionFromRemote(sub: {
   currentPeriodEnd: Date | null;
 }): Promise<boolean> {
   const localPlan = await db.plan.findUnique({ where: { id: sub.planId }, select: { paystackPlanCode: true } });
+  const localState = await db.subscription.findUnique({
+    where: { id: sub.id },
+    select: { status: true, cancelAtPeriodEnd: true, currentPeriodEnd: true },
+  });
+  const keepActiveUntilPeriodEnd =
+    !!localState?.cancelAtPeriodEnd &&
+    !!localState.currentPeriodEnd &&
+    localState.currentPeriodEnd.getTime() > Date.now() &&
+    ["ACTIVE", "TRIALING"].includes(localState.status);
   let code = sub.providerRef && !sub.providerRef.startsWith("checkout:") ? sub.providerRef : null;
   if (!code) {
     if (!sub.providerCustomerId && !sub.providerCustomerRef) return false;
@@ -1268,8 +1295,8 @@ async function syncSubscriptionFromRemote(sub: {
         providerCustomerRef: match.customerCode ?? sub.providerCustomerRef,
         providerCustomerId: match.customerId ?? sub.providerCustomerId,
         ...(plan ? { planId: plan.id } : {}),
-        status: mapped.status,
-        cancelAtPeriodEnd: mapped.cancelAtPeriodEnd,
+        status: keepActiveUntilPeriodEnd && mapped.status === "CANCELED" ? localState!.status : mapped.status,
+        cancelAtPeriodEnd: keepActiveUntilPeriodEnd && mapped.status === "CANCELED" ? true : mapped.cancelAtPeriodEnd,
         currentPeriodEnd: match.nextPaymentDate ?? sub.currentPeriodEnd,
       },
     });
@@ -1285,8 +1312,8 @@ async function syncSubscriptionFromRemote(sub: {
       providerCustomerRef: remote.customerCode ?? sub.providerCustomerRef,
       providerCustomerId: remote.customerId ?? sub.providerCustomerId,
       ...(plan ? { planId: plan.id } : {}),
-      status: mapped.status,
-      cancelAtPeriodEnd: mapped.cancelAtPeriodEnd,
+      status: keepActiveUntilPeriodEnd && mapped.status === "CANCELED" ? localState!.status : mapped.status,
+      cancelAtPeriodEnd: keepActiveUntilPeriodEnd && mapped.status === "CANCELED" ? true : mapped.cancelAtPeriodEnd,
       currentPeriodEnd: remote.nextPaymentDate ?? sub.currentPeriodEnd,
     },
   });
@@ -1654,6 +1681,17 @@ async function dispatchWebhookEvent(event: string, data: Record<string, unknown>
     case "subscription.disable": {
       const sub = await findSubscriptionForEvent(data);
       if (!sub) return "skipped";
+      // Cancellation-at-period-end disables the remote subscription shortly before
+      // the end date so it cannot renew; paid access remains until currentPeriodEnd
+      // and is finalized by the billing sweep.
+      if (
+        sub.cancelAtPeriodEnd &&
+        sub.status !== "CANCELED" &&
+        sub.currentPeriodEnd &&
+        sub.currentPeriodEnd.getTime() > Date.now()
+      ) {
+        return "processed";
+      }
       const wasCanceled = sub.status === "CANCELED";
       await db.subscription.update({ where: { id: sub.id }, data: { status: "CANCELED", cancelAtPeriodEnd: false } });
       if (!wasCanceled) {
@@ -1954,7 +1992,16 @@ export async function cancelSubscriptionAtPeriodEnd(ctx: AuthContext): Promise<{
     });
     const hasRemoteRef = !!sub.providerRef && !sub.providerRef.startsWith("checkout:");
     if (hasRemoteRef) {
-      await queueSubscriptionDisable({ id: sub.id, workspaceId: sub.workspaceId, provider: sub.provider, providerRef: sub.providerRef }, "user-cancel");
+      // Disable Paystack just before period end so it cannot renew, while the
+      // local entitlement remains active through currentPeriodEnd.
+      const delayMs = sub.currentPeriodEnd
+        ? Math.max(0, sub.currentPeriodEnd.getTime() - Date.now() - 60_000)
+        : 0;
+      await queueSubscriptionDisable(
+        { id: sub.id, workspaceId: sub.workspaceId, provider: sub.provider, providerRef: sub.providerRef },
+        "user-cancel",
+        { delayMs, keySuffix: sub.currentPeriodEnd ? String(sub.currentPeriodEnd.getTime()) : undefined },
+      );
     }
     await recordAudit({
       actorId: ctx.userId,
@@ -1991,10 +2038,6 @@ export async function resumeSubscription(ctx: AuthContext): Promise<{
     }
     if (sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() < Date.now()) {
       throw new ApiHttpError("CONFLICT", "The subscription period has already ended. Start a new checkout to resubscribe.", false);
-    }
-    const hasRemoteRef = !!sub.providerRef && !sub.providerRef.startsWith("checkout:");
-    if (hasRemoteRef) {
-      throw new ApiHttpError("CONFLICT", "This subscription was already disabled with Paystack. Start a new checkout to resubscribe.", false, { reason: "PROVIDER_DISABLED" });
     }
     await tx.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: false } });
     await recordAudit({

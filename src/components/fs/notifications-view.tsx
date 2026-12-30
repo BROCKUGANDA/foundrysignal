@@ -15,23 +15,19 @@ interface AlertEvent {
   read: boolean;
 }
 
-interface BillingStatus {
-  workspace: {
-    plan: { code: string; name: string };
-    subscription: { status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; provider: string } | null;
-  };
+interface BillingNotices {
+  subscription: { status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; provider: string } | null;
+  failedPayment: { reference: string; planCode: string; createdAt: string } | null;
 }
 
-interface PaymentRow {
+interface InvitationRow {
   id: string;
-  reference: string;
-  planCode: string;
-  amountDisplay: string;
-  currency: string;
-  status: string;
-  paidAt: string | null;
+  role: string;
+  expiresAt: string;
   createdAt: string;
+  workspace: { id: string; name: string; kind: string };
 }
+
 
 const KIND_LABEL: Record<string, string> = {
   RELEASE_PUBLISHED: "Release",
@@ -44,9 +40,29 @@ const KIND_LABEL: Record<string, string> = {
 export function NotificationsView() {
   const navigate = useApp((s) => s.navigate);
   const qc = useQueryClient();
-  const events = useQuery({ queryKey: ["alert-events"], queryFn: () => api.get<AlertEvent[]>("/api/v1/alerts/events") });
-  const billing = useQuery({ queryKey: ["billing", "status"], queryFn: () => api.get<BillingStatus>("/api/v1/billing/status") });
-  const history = useQuery({ queryKey: ["billing", "history"], queryFn: () => api.get<{ payments: PaymentRow[] }>("/api/v1/billing/history"), enabled: !!billing.data });
+  const events = useQuery({ queryKey: ["alert-events"], queryFn: () => api.get<AlertEvent[]>("/api/v1/alerts/events"), refetchInterval: 60_000 });
+  const invitations = useQuery({
+    queryKey: ["account-invitations"],
+    queryFn: () => api.get<{ invitations: InvitationRow[] }>("/api/v1/account/invitations"),
+  });
+  const acceptInvite = useMutation({
+    mutationFn: (id: string) => api.post(`/api/v1/account/invitations/${id}/accept`, {}),
+    onSuccess: () => {
+      toast.success("Invitation accepted — switching workspace");
+      qc.clear();
+      window.location.assign("/dashboard");
+    },
+    onError: (e) => toast.apiError("Invitation not accepted", e),
+  });
+  const declineInvite = useMutation({
+    mutationFn: (id: string) => api.del(`/api/v1/account/invitations/${id}`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["account-invitations"] });
+      toast.success("Invitation declined");
+    },
+    onError: (e) => toast.apiError("Invitation not declined", e),
+  });
+  const billing = useQuery({ queryKey: ["billing", "notices"], queryFn: () => api.get<BillingNotices>("/api/v1/billing/notices") });
 
   const markAllRead = useMutation({
     mutationFn: () => api.patch<{ updated: number }>("/api/v1/alerts/events", { all: true }),
@@ -57,13 +73,21 @@ export function NotificationsView() {
     },
     onError: (e) => toast.apiError("Notifications not updated", e),
   });
+  const markRead = useMutation({
+    mutationFn: (id: string) => api.patch<{ updated: number }>("/api/v1/alerts/events", { ids: [id] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["alert-events"] });
+      void qc.invalidateQueries({ queryKey: ["alerts-unread"] });
+    },
+    onError: (e) => toast.apiError("Notification not updated", e),
+  });
 
   const unread = (events.data ?? []).filter((e) => !e.read);
-  const sub = billing.data?.workspace.subscription;
+  const sub = billing.data?.subscription;
   const billingNotices: Array<{ tone: "warning" | "info" | "danger"; text: string; action?: () => void; actionLabel?: string }> = [];
   if (sub?.status === "PAST_DUE") billingNotices.push({ tone: "danger", text: "Your subscription payment is past due. Verify or update billing to keep paid access.", action: () => navigate("settings"), actionLabel: "Open billing" });
   if (sub?.cancelAtPeriodEnd) billingNotices.push({ tone: "warning", text: `Subscription is scheduled to cancel${sub.currentPeriodEnd ? ` on ${new Date(sub.currentPeriodEnd).toLocaleDateString()}` : " at period end"}.`, action: () => navigate("settings"), actionLabel: "Review" });
-  const failedPayment = (history.data?.payments ?? []).find((p) => p.status === "FAILED");
+  const failedPayment = billing.data?.failedPayment;
   if (failedPayment) billingNotices.push({ tone: "warning", text: `A payment attempt failed (${failedPayment.reference}).`, action: () => navigate("settings"), actionLabel: "Review" });
 
   return (
@@ -79,6 +103,35 @@ export function NotificationsView() {
           </Button>
         )}
       </header>
+
+      {invitations.data && invitations.data.invitations.length > 0 && (
+        <SectionShell title="Workspace invitations" glyph="founder" id="fs-notices-invitations">
+          <ul className="flex flex-col gap-2">
+            {invitations.data.invitations.map((inv) => (
+              <li key={inv.id}>
+                <Card>
+                  <CardContent className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-ink">
+                        {inv.workspace.name} <span className="fs-data text-2xs text-ink-faint">· role {inv.role.toLowerCase()}</span>
+                      </div>
+                      <div className="text-2xs text-ink-faint">Expires {new Date(inv.expiresAt).toLocaleDateString()}</div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" loading={acceptInvite.isPending && acceptInvite.variables === inv.id} onClick={() => acceptInvite.mutate(inv.id)}>
+                        Accept
+                      </Button>
+                      <Button size="sm" variant="outline" loading={declineInvite.isPending && declineInvite.variables === inv.id} onClick={() => declineInvite.mutate(inv.id)}>
+                        Decline
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              </li>
+            ))}
+          </ul>
+        </SectionShell>
+      )}
 
       {billingNotices.length > 0 && (
         <SectionShell title="Billing notices" glyph="market" id="fs-notices-billing">
@@ -118,7 +171,14 @@ export function NotificationsView() {
                       </div>
                       <p className="mt-1 text-xs text-ink-muted">{e.summary}</p>
                     </div>
-                    <span className="fs-data text-2xs text-ink-faint">{new Date(e.createdAt).toLocaleString()}</span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <span className="fs-data text-2xs text-ink-faint">{new Date(e.createdAt).toLocaleString()}</span>
+                      {!e.read && (
+                        <Button size="sm" variant="ghost" loading={markRead.isPending && markRead.variables === e.id} onClick={() => markRead.mutate(e.id)}>
+                          Mark read
+                        </Button>
+                      )}
+                    </div>
                   </CardContent>
                 </Card>
               </li>

@@ -13,6 +13,7 @@ export type ApiErrorCode =
   | "PROVIDER_UNAVAILABLE"
   | "PROVIDER_RATE_LIMITED"
   | "QUOTE_EXPIRED"
+  | "QUOTE_CHANGED"
   | "EXECUTION_GATED"
   | "PAYMENT_REQUIRED"
   | "CONFIGURATION_REQUIRED"
@@ -77,6 +78,7 @@ function statusForCode(code: ApiErrorCode): number {
     case "PROVIDER_RATE_LIMITED": return 429;
     case "PROVIDER_UNAVAILABLE": return 503;
     case "QUOTE_EXPIRED": return 410;
+    case "QUOTE_CHANGED": return 409;
     case "EXECUTION_GATED": return 403;
     case "PAYMENT_REQUIRED": return 402;
     case "CONFIGURATION_REQUIRED": return 501;

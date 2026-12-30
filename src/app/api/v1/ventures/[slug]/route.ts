@@ -158,6 +158,8 @@ export const GET = handler(async ({ requestId, req }) => {
           kind: d.kind,
           statement: d.statement,
           resolution: d.resolution,
+          resolutionNote: d.resolutionNote ?? null,
+          resolvedAt: d.resolvedAt?.toISOString() ?? null,
           createdAt: d.createdAt.toISOString(),
         })),
         evidenceCount,

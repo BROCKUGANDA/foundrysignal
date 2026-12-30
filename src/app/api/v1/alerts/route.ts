@@ -3,6 +3,7 @@ import { requireAuth, requireWorkspaceRole } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { requireEntitlement } from "@/lib/domain/billing/entitlements";
 import { assertVentureVisible, resolveVentureAccess } from "@/lib/domain/ventures/access";
+import { safeJsonParse } from "@/lib/contracts/guards";
 import { withWorkspaceLock } from "@/lib/domain/billing/quota";
 import { z } from "zod";
 
@@ -10,10 +11,21 @@ const MarketMoveThresholdSchema = z.object({
   priceChangePct: z.number().finite().positive().max(1000),
 });
 
+const ALERT_KINDS = ["RELEASE_PUBLISHED", "AUTHORITY_CHANGED", "EVIDENCE_CONTRADICTED", "REPO_ACTIVITY", "MARKET_MOVE"] as const;
+
+const PatchAlertSchema = z
+  .object({
+    id: z.string().min(1),
+    active: z.boolean().optional(),
+    kind: z.enum(ALERT_KINDS).optional(),
+    threshold: MarketMoveThresholdSchema.nullable().optional(),
+  })
+  .refine((v) => v.active !== undefined || v.kind !== undefined || v.threshold !== undefined, "Provide active, kind, or threshold.");
+
 const CreateAlertSchema = z
   .object({
     ventureId: z.string().min(1),
-    kind: z.enum(["RELEASE_PUBLISHED", "AUTHORITY_CHANGED", "EVIDENCE_CONTRADICTED", "REPO_ACTIVITY", "MARKET_MOVE"]),
+    kind: z.enum(ALERT_KINDS),
     threshold: z.record(z.string(), z.unknown()).optional(),
   })
   .superRefine((value, ctx) => {
@@ -48,6 +60,7 @@ export const GET = handler(async ({ requestId }) => {
         kind: a.kind,
         active: a.active,
         venture: { name: a.venture.name, slug: a.venture.slug },
+        threshold: a.thresholdJson ? safeJsonParse<Record<string, unknown> | null>(a.thresholdJson, null) : null,
         lastEvaluatedAt: a.lastEvaluatedAt?.toISOString() ?? null,
         events: a.events.map((e) => ({ id: e.id, summary: e.summary, createdAt: e.createdAt.toISOString(), readAt: e.readAt?.toISOString() ?? null })),
       })),
@@ -88,12 +101,41 @@ export const PATCH = handler(async ({ req, requestId }) => {
   const ctx = await requireAuth();
   requireWorkspaceRole(ctx, "ANALYST");
   const body = await req.json().catch(() => ({}));
-  const parsed = z.object({ id: z.string().min(1), active: z.boolean() }).parse(body);
-  const alert = await db.alert.findUnique({ where: { id: parsed.id } });
+  const parsed = PatchAlertSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new ApiHttpError("VALIDATION_FAILED", parsed.error.issues[0]?.message ?? "Invalid alert update.", false);
+  }
+  const alert = await db.alert.findUnique({ where: { id: parsed.data.id } });
   if (!alert) throw new ApiHttpError("NOT_FOUND", "Alert not found.", false);
   if (alert.workspaceId !== ctx.workspaceId) throw new ApiHttpError("FORBIDDEN", "Cross-tenant access denied.", false);
-  if (parsed.active) await requireEntitlement(ctx, "alerts");
-  await db.alert.update({ where: { id: parsed.id }, data: { active: parsed.active } });
+  if (parsed.data.active === true) await requireEntitlement(ctx, "alerts");
+
+  const nextKind = parsed.data.kind ?? alert.kind;
+  if (parsed.data.kind && parsed.data.kind !== alert.kind) {
+    const duplicate = await db.alert.findFirst({
+      where: { workspaceId: ctx.workspaceId, ventureId: alert.ventureId, kind: parsed.data.kind, id: { not: alert.id } },
+      select: { id: true },
+    });
+    if (duplicate) throw new ApiHttpError("CONFLICT", "An alert of this kind already exists for this venture.", false);
+  }
+  let thresholdJson = alert.thresholdJson;
+  if (nextKind !== "MARKET_MOVE") {
+    if (parsed.data.threshold) throw new ApiHttpError("VALIDATION_FAILED", "Thresholds are only supported for MARKET_MOVE alerts.", false);
+    thresholdJson = null;
+  } else if (parsed.data.threshold !== undefined) {
+    thresholdJson = parsed.data.threshold === null ? null : JSON.stringify(parsed.data.threshold);
+  } else if (!thresholdJson && parsed.data.kind === "MARKET_MOVE" && alert.kind !== "MARKET_MOVE") {
+    thresholdJson = null;
+  }
+
+  await db.alert.update({
+    where: { id: alert.id },
+    data: {
+      ...(parsed.data.active !== undefined ? { active: parsed.data.active } : {}),
+      ...(parsed.data.kind !== undefined ? { kind: parsed.data.kind } : {}),
+      ...(parsed.data.threshold !== undefined || nextKind !== "MARKET_MOVE" ? { thresholdJson } : {}),
+    },
+  });
   return { payload: ok({ updated: true }, requestId) };
 });
 

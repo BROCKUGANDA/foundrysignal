@@ -5,6 +5,7 @@
 
 import Link from "next/link";
 import { MarketingNav } from "./nav";
+import { ContactForm } from "@/components/fs/contact-form";
 import {
   MarketingFooter,
   Hero,
@@ -183,7 +184,7 @@ const DOC_BLOCKS: Record<string, DocBlock[]> = {
   ],
   api: [
     { h: "Contract", p: "Versioned REST under /api/v1 with a uniform envelope: every response carries success, data, typed error codes (code, message, retryable, requestId, details) and metadata (requestId, timestamp, version, nextCursor). Cursor pagination for large datasets; idempotency keys on write operations where retries could duplicate." },
-    { h: "Modules", p: "Authentication Â· Ventures Â· Founders Â· Repositories Â· Evidence Â· Research Â· Markets Â· Watchlists Â· Alerts Â· Reports Â· Workspace Â· Billing Â· Administration. Each module owns its business rules and validation; the frontend never constructs provider requests directly." },
+    { h: "Modules", p: "Developer keys expose Ventures, Markets, Networks and validated Reports. Workspace, billing, watchlists, alerts and administration remain session-authenticated product surfaces. Each module owns its business rules and validation; the frontend never constructs provider requests directly." },
     { h: "Access & metering", p: "API keys are hashed at rest with scoped access and per-endpoint metering. Entitlements are plan-driven configuration â€” prices and limits are data, never hardcoded." },
     { h: "Availability", p: "The API is operational in this deployment for authenticated access. Commercial API distribution is gated behind billing configuration and legal review." },
   ],
@@ -447,6 +448,81 @@ async function PricingSSR() {
   );
 }
 
+function ApiDeveloperSection() {
+  const endpoints = [
+    ["GET", "/api/v1/dev/ventures", "read:ventures", "List/indexed ventures (cursor-paged)"],
+    ["GET", "/api/v1/dev/markets", "read:markets", "Associated tokens and latest market snapshots"],
+    ["GET", "/api/v1/dev/networks", "read:networks", "Configured Solana/EVM network metadata"],
+    ["GET", "/api/v1/dev/reports", "read:research", "Validated research reports"],
+    ["GET", "/api/v1/dev/reports/{id}", "read:research", "One validated report with sections"],
+  ];
+  return (
+    <section className="mx-auto max-w-4xl px-4 pb-16 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="fs-brand text-lg font-semibold text-ink">Developer quickstart</h2>
+          <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+            Create a key in Settings → API keys (Team or Enterprise plan). Send it in the <code className="fs-data">x-api-key</code> header.
+          </p>
+        </div>
+        <Button asChild size="sm" variant="outline">
+          <a href="/settings#fs-api-keys">Get an API key</a>
+        </Button>
+      </div>
+
+      <div className="mt-5 overflow-x-auto rounded-lg border border-[var(--fs-border)] bg-surface">
+        <table className="w-full text-left text-xs">
+          <thead className="fs-data text-2xs text-ink-faint">
+            <tr>
+              <th className="px-3 py-2 font-medium">Method</th>
+              <th className="px-3 py-2 font-medium">Endpoint</th>
+              <th className="px-3 py-2 font-medium">Required scope</th>
+              <th className="px-3 py-2 font-medium">Returns</th>
+            </tr>
+          </thead>
+          <tbody>
+            {endpoints.map(([method, path, scope, desc]) => (
+              <tr key={path} className="border-t border-[var(--fs-border)]">
+                <td className="px-3 py-2 fs-data text-[var(--fs-accent-fg)]">{method}</td>
+                <td className="px-3 py-2 fs-data text-ink">{path}</td>
+                <td className="px-3 py-2 fs-data text-ink-muted">{scope}</td>
+                <td className="px-3 py-2 text-ink-secondary">{desc}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <Card className="p-4">
+          <h3 className="fs-label">cURL example</h3>
+          <pre className="fs-data mt-2 overflow-x-auto rounded-md border border-[var(--fs-border)] bg-surface-2 p-3 text-2xs leading-relaxed text-ink-secondary">{`curl https://foundrysignal.aiazimara.com/api/v1/dev/ventures \\
+  -H "x-api-key: fs_live_…"`}</pre>
+          <p className="mt-2 text-2xs leading-relaxed text-ink-muted">
+            Quota is shared across workspace keys and reported in Settings → API keys and <code className="fs-data">GET /api/v1/dev/usage</code>.
+          </p>
+        </Card>
+        <Card className="p-4">
+          <h3 className="fs-label">Error envelope</h3>
+          <pre className="fs-data mt-2 overflow-x-auto rounded-md border border-[var(--fs-border)] bg-surface-2 p-3 text-2xs leading-relaxed text-ink-secondary">{`{
+  "success": false,
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "…",
+    "retryable": true,
+    "requestId": "…"
+  }
+}`}</pre>
+          <p className="mt-2 text-2xs leading-relaxed text-ink-muted">
+            Retry only when <code className="fs-data">retryable</code> is true. Webhook deliveries are signed as{" "}
+            <code className="fs-data">t=&lt;unix&gt;,v1=HMAC-SHA256(secret, "&lt;t&gt;.&lt;body&gt;")</code> and should reject timestamps older than 5 minutes.
+          </p>
+        </Card>
+      </div>
+    </section>
+  );
+}
+
 function ContactSection() {
   return (
     <section className="mx-auto max-w-4xl px-4 py-14 sm:px-6">
@@ -467,6 +543,10 @@ function ContactSection() {
           </li>
         ))}
       </ul>
+
+      <div className="mt-4">
+        <ContactForm />
+      </div>
 
       <Card className="mt-4 p-5">
         <h2 className="fs-label">Issuer Response Center</h2>
@@ -540,7 +620,10 @@ export function MarketingPage({ section }: { section: MarketingSection }) {
         )}
 
         {section === "api" && (
-          <DocSection title="Research API" lede="The venture intelligence graph, available to institutional customers and authorized applications." blocks={DOC_BLOCKS.api} />
+          <>
+            <DocSection title="Research API" lede="The venture intelligence graph, available to institutional customers and authorized applications." blocks={DOC_BLOCKS.api} />
+            <ApiDeveloperSection />
+          </>
         )}
 
         {section === "pricing" && <PricingSSR />}

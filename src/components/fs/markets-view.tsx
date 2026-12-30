@@ -39,6 +39,9 @@ import {
 } from "@/components/fs";
 import { api, type Capabilities } from "@/lib/client/api";
 import {
+  base64ToBytes,
+  bytesToBase64,
+  signTransactionWithWallet,
   useWalletAvailability,
   connectWalletAccounts,
   disconnectWallet,
@@ -147,7 +150,14 @@ function snapshotToMarket(a: MarketAsset): MarketSnapshot | null {
   };
 }
 
+interface SolanaSession {
+  wallet: Wallet;
+  accounts: readonly WalletAccountLike[];
+  selectedAddress: string | null;
+}
+
 export function MarketsView() {
+  const [solanaSession, setSolanaSession] = useState<SolanaSession | null>(null);
   const caps = useQuery({ queryKey: ["capabilities"], queryFn: () => api.get<Capabilities>("/api/v1/capabilities") });
   const assets = useQuery({ queryKey: ["markets", "assets"], queryFn: () => api.get<MarketAsset[]>("/api/v1/markets") });
   const readiness = useQuery({
@@ -170,13 +180,14 @@ export function MarketsView() {
         </p>
       </header>
 
-      <WalletConnectPanel caps={caps.data} readiness={readiness.data} />
+      <WalletConnectPanel caps={caps.data} readiness={readiness.data} connected={solanaSession} setConnected={setSolanaSession} />
 
       <TokenExplorer assets={assets} />
 
       <QuotePreview
         readiness={readiness.data}
         caps={caps.data}
+        walletSession={solanaSession}
         onIntentRecorded={() => void intents.refetch()}
       />
 
@@ -237,13 +248,34 @@ function TokenExplorer({ assets }: { assets: UseQueryResult<MarketAsset[]> }) {
 
 /* ─── Quote preview (execution gated) ───────────────────────────────── */
 
+interface PreparedOrder {
+  intentId: string;
+  walletAddress: string;
+  orderId: string;
+  transaction: string;
+  inAmount: string;
+  outAmount: string;
+  slippageBps: number;
+  expiresAt: string;
+}
+
+interface ExecuteResult {
+  recordId: string;
+  status: string;
+  signature: string | null;
+  failureReason: string | null;
+  note: string;
+}
+
 function QuotePreview({
   readiness,
   caps,
+  walletSession,
   onIntentRecorded,
 }: {
   readiness?: TradingReadiness;
   caps?: Capabilities;
+  walletSession: SolanaSession | null;
   onIntentRecorded: () => void;
 }) {
   // Quote preview state (real Jupiter quotes; execution gated)
@@ -251,6 +283,9 @@ function QuotePreview({
   const [outMint, setOutMint] = useState("");
   const [amount, setAmount] = useState("100000000"); // 0.1 SOL in raw units
   const [lastQuote, setLastQuote] = useState<{ inputMint: string; outputMint: string; amount: string } | null>(null);
+  const [recordingIntent, setRecordingIntent] = useState<OrderIntent | null>(null);
+  const [prepared, setPrepared] = useState<PreparedOrder | null>(null);
+  const [execution, setExecution] = useState<ExecuteResult | null>(null);
 
   const quote = useMutation({
     mutationFn: (vars: { inputMint: string; outputMint: string; amount: string }) =>
@@ -272,13 +307,49 @@ function QuotePreview({
         slippageBps: 50,
       });
     },
-    onSuccess: () => {
-      toast.success("Order intent recorded — retained as a gated record, nothing executed");
+    onSuccess: (data) => {
+      setRecordingIntent(data.intent);
+      setPrepared(null);
+      setExecution(null);
+      toast.success(
+        data.readiness.executionAllowed
+          ? "Order intent recorded — connect a Solana wallet to prepare and sign it"
+          : "Order intent recorded — retained as a gated record, nothing executed",
+      );
       setLastQuote(null);
       quote.reset();
       onIntentRecorded();
     },
     onError: (e) => toast.apiError("Order intent not recorded", e),
+  });
+
+  const executeOrder = useMutation({
+    mutationFn: async (intent: OrderIntent) => {
+      if (!readiness?.executionAllowed) throw new Error("Execution is still gated by release review and the kill switch.");
+      const session = walletSession;
+      const account = session?.accounts.find((a) => a.address === session.selectedAddress);
+      if (!session || !account) throw new Error("Connect a Solana Mainnet wallet and select an account first.");
+      const prep = await api.post<PreparedOrder>(`/api/v1/trading/order-intents/${intent.id}/prepare`, {
+        walletAddress: account.address,
+      });
+      setPrepared(prep);
+      const signed = await signTransactionWithWallet(session.wallet, base64ToBytes(prep.transaction), account);
+      return api.post<ExecuteResult>("/api/v1/trading/execute", {
+        intentId: intent.id,
+        walletAddress: account.address,
+        signedTransaction: bytesToBase64(signed),
+      });
+    },
+    onSuccess: (result) => {
+      setExecution(result);
+      setRecordingIntent(null);
+      setPrepared(null);
+      if (result.status === "CONFIRMED") toast.success("Swap confirmed onchain");
+      else if (result.status === "UNCERTAIN") toast.error("Swap outcome uncertain — check the explorer before retrying");
+      else toast.error("Swap failed", { description: result.failureReason ?? result.status });
+      onIntentRecorded();
+    },
+    onError: (e) => toast.apiError("Swap execution did not complete", e),
   });
 
   const blockReason = readiness?.blockReason ?? caps?.tradingExecution.reason ?? FALLBACK_BLOCK_REASON;
@@ -389,10 +460,75 @@ function QuotePreview({
                 Record as order intent
               </Button>
               <span className="fs-data text-2xs text-ink-faint">
-                quote record {quote.data.recordId} · wallet signing would occur locally in your own wallet; the platform never
+                quote record {quote.data.recordId} · wallet signing happens locally in your own wallet; the platform never
                 holds signing material
               </span>
             </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {recordingIntent && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Execute this order intent</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <p className="text-xs leading-relaxed text-ink-muted">
+              {readiness?.executionAllowed
+                ? "Release gates are clear. Preparing a fresh wallet-bound order refreshes the quote, then your wallet signs locally before the signed transaction is submitted."
+                : "This intent is retained as a research record only. Execution unlocks after every review gate is approved, the kill switch is clear, and TRADING_ENABLED=true is set."}{" "}
+              Quote expires {recordingIntent.quoteExpiresAt ? new Date(recordingIntent.quoteExpiresAt).toLocaleTimeString() : "soon"}.
+            </p>
+            {readiness?.executionAllowed && (
+              <>
+                {!walletSession?.selectedAddress ? (
+                  <p className="text-2xs text-[var(--fs-warning-fg)]" role="status">
+                    Connect a Solana Mainnet wallet and select an account in Wallet connections above before signing.
+                  </p>
+                ) : (
+                  <p className="fs-data text-2xs text-ink-muted">
+                    Signer wallet: {shortHash(walletSession.selectedAddress)}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    size="sm"
+                    disabled={!walletSession?.selectedAddress || executeOrder.isPending}
+                    disabledReason={!walletSession?.selectedAddress ? "Connect and select a Solana wallet first" : undefined}
+                    loading={executeOrder.isPending}
+                    loadingLabel={prepared ? "Waiting for wallet signature" : "Preparing order"}
+                    onClick={() => executeOrder.mutate(recordingIntent)}
+                  >
+                    {prepared ? "Sign & submit swap" : "Prepare, sign & execute"}
+                  </Button>
+                  <span className="fs-data text-2xs text-ink-faint">
+                    in {recordingIntent.inAmount ?? "—"} → out ≥ {recordingIntent.outAmount ?? "—"} · {recordingIntent.slippageBps ?? 50} bps slippage
+                  </span>
+                </div>
+              </>
+            )}
+            {execution && (
+              <div className="rounded-md border border-[var(--fs-border)] bg-surface-2 px-3 py-2 text-xs" aria-live="polite">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={execution.status === "CONFIRMED" ? "success" : execution.status === "FAILED" ? "danger" : "warning"} dot>
+                    {execution.status}
+                  </Badge>
+                  {execution.signature && (
+                    <a
+                      href={`https://explorer.solana.com/tx/${execution.signature}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="fs-data text-2xs underline underline-offset-2"
+                    >
+                      {shortHash(execution.signature)} · explorer
+                    </a>
+                  )}
+                </div>
+                {execution.failureReason && <p className="mt-1 text-2xs text-[var(--fs-danger-fg)]">{execution.failureReason}</p>}
+                <p className="mt-1 text-2xs text-ink-muted">{execution.note}</p>
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -475,9 +611,18 @@ function OrderIntents({ intents }: { intents: UseQueryResult<IntentsResponse> })
 
 /* ─── Wallet ────────────────────────────────────────────────────────── */
 
-function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readiness?: TradingReadiness }) {
+function WalletConnectPanel({
+  caps,
+  readiness,
+  connected,
+  setConnected,
+}: {
+  caps?: Capabilities;
+  readiness?: TradingReadiness;
+  connected: SolanaSession | null;
+  setConnected: React.Dispatch<React.SetStateAction<SolanaSession | null>>;
+}) {
   const { wallets, checked } = useWalletAvailability();
-  const [connected, setConnected] = useState<{ wallet: Wallet; accounts: readonly WalletAccountLike[]; selectedAddress: string | null } | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
@@ -609,8 +754,8 @@ function WalletConnectPanel({ caps, readiness }: { caps?: Capabilities; readines
               ))}
             </ul>
             <p className="text-2xs leading-relaxed text-ink-muted">
-              Detected wallets register via Wallet Standard. Transaction signing flows are enabled only after the execution release
-              gate is lifted; quote previews remain available.
+              Detected wallets register via Wallet Standard. When the execution release gate is clear, prepared swaps are signed
+              locally in your wallet; while gated, quote previews remain available and nothing can be signed or submitted.
             </p>
           </div>
         )}

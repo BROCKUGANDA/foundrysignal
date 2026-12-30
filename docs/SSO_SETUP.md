@@ -1,8 +1,8 @@
-# SSO setup (OpenID Connect)
+# SSO setup (OpenID Connect and SAML 2.0)
 
 FoundrySignal supports enterprise single sign-on through any OIDC-compliant
-identity provider (Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak,
-OneLogin, ...). The implementation lives in `src/lib/auth/sso.ts`.
+identity provider and through SAML 2.0 IdPs (HTTP-Redirect AuthnRequest,
+HTTP-POST Response). The implementation lives in `src/lib/auth/sso.ts`.
 
 ## 1. Register the application with your IdP
 
@@ -57,6 +57,14 @@ set, and the sign-in page then shows **Single sign-on (SSO)**.
   `SSO_DEFAULT_WORKSPACE_ID` (role `SSO_DEFAULT_ROLE`, default ANALYST).
   `active=false` and DELETE **suspend** the account and revoke its sessions;
   research records are never destroyed by an IdP.
-- **SAML** is not supported (OIDC only).
+- **SAML 2.0** is supported as an alternative to OIDC. Set
+  `SSO_PROTOCOL=saml` when both are configured. Configure:
+  `SAML_ENTRYPOINT_URL` (IdP SSO URL), `SAML_ISSUER` (IdP EntityID),
+  `SAML_IDP_CERT` (IdP X.509 certificate PEM/base64), and optionally
+  `SAML_SP_ENTITY_ID` (defaults to `<NEXT_PUBLIC_SITE_URL>/api/v1/auth/sso`)
+  and `SAML_SP_PRIVATE_KEY` to sign AuthnRequests. The response must carry a
+  valid XML signature covering the Assertion or Response, a matching
+  `InResponseTo`, audience, issuer, recipient, and time window; unsigned or
+  tampered responses are rejected.
 - **SCIM Groups** are not supported: role changes are made in the workspace,
   and deprovisioning is driven by the IdP disabling the user.

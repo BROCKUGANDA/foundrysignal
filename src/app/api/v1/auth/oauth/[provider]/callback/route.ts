@@ -3,6 +3,7 @@ import { handler } from "@/lib/contracts/http";
 import { completeOAuth } from "@/lib/auth/oauth";
 import { clientIp } from "@/lib/auth/client-ip";
 import { constantTimeEqual } from "@/lib/auth/session";
+import { AUTH_NEXT_COOKIE, AUTH_NEXT_COOKIE_PATH, decodeNextCookieValue } from "@/lib/contracts/redirect";
 
 const CHALLENGE_COOKIE = "fs_oauth_challenge";
 const WORKSPACE_COOKIE = "fs_mfa_workspace";
@@ -24,6 +25,13 @@ function redirect(pathAndQuery: string, origin: string): NextResponse {
     path: STATE_COOKIE_PATH,
     maxAge: 0,
   });
+  response.cookies.set(AUTH_NEXT_COOKIE, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: AUTH_NEXT_COOKIE_PATH,
+    maxAge: 0,
+  });
   return response;
 }
 
@@ -37,6 +45,7 @@ export const GET = handler(async ({ req }) => {
   const code = req.nextUrl.searchParams.get("code") ?? "";
   const state = req.nextUrl.searchParams.get("state") ?? "";
   const stateCookie = req.cookies.get(STATE_COOKIE)?.value ?? "";
+  const nextPath = decodeNextCookieValue(req.cookies.get(AUTH_NEXT_COOKIE)?.value);
 
   if (error || !code || !state) {
     return redirect("/auth?oauth=denied", origin);
@@ -54,7 +63,8 @@ export const GET = handler(async ({ req }) => {
   }
 
   if (result.mfaRequired && result.challenge) {
-    const response = redirect("/auth?mode=mfa", origin);
+    const mfaPath = `/auth?mode=mfa${nextPath ? `&next=${encodeURIComponent(nextPath)}` : ""}`;
+    const response = redirect(mfaPath, origin);
     response.cookies.set(CHALLENGE_COOKIE, result.challenge, {
       httpOnly: true,
       sameSite: "lax",
@@ -83,5 +93,5 @@ export const GET = handler(async ({ req }) => {
     return response;
   }
 
-  return redirect(result.isNew ? "/dashboard?oauth=registered" : "/dashboard?oauth=signin", origin);
+  return redirect(nextPath ?? (result.isNew ? "/dashboard?oauth=registered" : "/dashboard?oauth=signin"), origin);
 });

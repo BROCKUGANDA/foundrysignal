@@ -57,14 +57,20 @@ export const PATCH = handler(async ({ req, requestId }) => {
     if ((await resolveVentureAccess(ctx, alert.venture)) !== "NONE") visibleAlertIds.push(alert.id);
   }
   if (visibleAlertIds.length === 0) return { payload: ok({ updated: 0 }, requestId) };
-  if (parsed.ids && parsed.ids.some((id) => !visibleAlertIds.includes(id))) {
-    throw new ApiHttpError("NOT_FOUND", "One or more alerts were not found.", false);
+  if (parsed.ids) {
+    const uniqueIds = [...new Set(parsed.ids)];
+    const found = await db.alertEvent.findMany({
+      where: { id: { in: uniqueIds }, alertId: { in: visibleAlertIds } },
+      select: { id: true },
+    });
+    if (found.length !== uniqueIds.length) {
+      throw new ApiHttpError("NOT_FOUND", "One or more alert events were not found.", false);
+    }
   }
   const updated = await db.alertEvent.updateMany({
-    where: {
-      alertId: { in: parsed.all ? visibleAlertIds : parsed.ids ?? [] },
-      readAt: null,
-    },
+    where: parsed.all
+      ? { alertId: { in: visibleAlertIds }, readAt: null }
+      : { id: { in: parsed.ids ?? [] }, alertId: { in: visibleAlertIds }, readAt: null },
     data: { readAt: new Date() },
   });
   return { payload: ok({ updated: updated.count }, requestId) };

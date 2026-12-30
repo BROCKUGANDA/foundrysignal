@@ -26,7 +26,7 @@ export const GET = handler(async ({ requestId }) => {
   const endpoints = await db.webhookEndpoint.findMany({
     where: { workspaceId: ctx.workspaceId },
     orderBy: { createdAt: "desc" },
-    include: { deliveries: { orderBy: { createdAt: "desc" }, take: 5, select: { id: true, eventKind: true, status: true, attempts: true, responseStatus: true, createdAt: true } } },
+    include: { deliveries: { orderBy: { createdAt: "desc" }, take: 5, select: { id: true, eventKind: true, status: true, attempts: true, responseStatus: true, lastError: true, nextAttemptAt: true, createdAt: true } } },
   });
   return {
     payload: ok(
@@ -36,11 +36,21 @@ export const GET = handler(async ({ requestId }) => {
         description: e.description,
         eventKinds: parseEventKinds(e.eventKinds),
         active: e.active,
+        disabledAt: e.disabledAt?.toISOString() ?? null,
         failureCount: e.failureCount,
         lastSuccessAt: e.lastSuccessAt?.toISOString() ?? null,
         lastFailureAt: e.lastFailureAt?.toISOString() ?? null,
         createdAt: e.createdAt.toISOString(),
-        recentDeliveries: e.deliveries.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() })),
+        recentDeliveries: e.deliveries.map((d) => ({
+          id: d.id,
+          eventKind: d.eventKind,
+          status: d.status,
+          attempts: d.attempts,
+          responseStatus: d.responseStatus,
+          lastError: d.lastError,
+          nextAttemptAt: d.nextAttemptAt.toISOString(),
+          createdAt: d.createdAt.toISOString(),
+        })),
       })),
       requestId
     ),

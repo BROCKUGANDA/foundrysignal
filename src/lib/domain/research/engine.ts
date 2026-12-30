@@ -7,6 +7,7 @@ import { getAiProvider, type AiProvider } from "@/lib/providers/ai";
 import { emitWebhookEvent } from "@/lib/domain/webhooks/service";
 import { db } from "@/lib/db";
 import { enqueue } from "@/lib/jobs/queue";
+import { rankSemantically } from "./retrieval";
 
 export interface RetrievedEvidence {
   citationId: string;
@@ -60,18 +61,16 @@ export function stripInjectionMarkers(text: string): string {
  * visibility before starting a run; evidence sources themselves are global to
  * the venture.
  */
-export async function retrieveEvidence(ventureId: string, limit = 24): Promise<RetrievedEvidence[]> {
+export async function retrieveEvidence(ventureId: string, limit = 24, question?: string): Promise<RetrievedEvidence[]> {
   const sources = await db.evidenceSource.findMany({
     where: { ventureId },
     orderBy: { collectedAt: "desc" },
-    take: limit * 2,
+    take: Math.min(Math.max(limit * 8, 48), 200),
     include: { snapshots: { orderBy: { fetchedAt: "desc" }, take: 1 } },
   });
 
-  const out: RetrievedEvidence[] = [];
-  let i = 0;
+  const candidates: Array<Omit<RetrievedEvidence, "citationId">> = [];
   for (const s of sources) {
-    if (out.length >= limit) break;
     const snapshot = s.snapshots[0];
     if (!snapshot) continue;
     let payload: unknown;
@@ -85,9 +84,7 @@ export async function retrieveEvidence(ventureId: string, limit = 24): Promise<R
       typeof payload === "string" ? payload : JSON.stringify(payload)
     );
     if (!text || text === "{}" || text === '""') continue;
-    i += 1;
-    out.push({
-      citationId: `E${i}`,
+    candidates.push({
       evidenceId: s.id,
       provider: s.provider,
       sourceType: s.sourceType,
@@ -98,7 +95,20 @@ export async function retrieveEvidence(ventureId: string, limit = 24): Promise<R
       content: text,
     });
   }
-  return out;
+
+  // Query-aware semantic retrieval: cosine similarity over phrase, concept and
+  // character n-gram features. Without a question, keep the newest-first order.
+  const ranked = question && question.trim()
+    ? rankSemantically(question, candidates, limit).filter((r) => r.score > 0)
+    : candidates.slice(0, limit).map((item, originalIndex) => ({ item, score: 0, originalIndex }));
+  // If semantic ranking found nothing relevant, still ground the report in the
+  // newest evidence rather than returning an empty list.
+  const chosen = ranked.length > 0 ? ranked : candidates.slice(0, limit).map((item, originalIndex) => ({ item, score: 0, originalIndex }));
+
+  return chosen.map((entry, index) => ({
+    citationId: `E${index + 1}`,
+    ...entry.item,
+  }));
 }
 
 const REPORT_SCHEMA = `Return ONLY valid JSON matching exactly:
@@ -227,7 +237,7 @@ export async function executeResearchRun(runId: string, deps?: { ai?: AiProvider
     const venture = await db.venture.findUnique({ where: { id: run.ventureId } });
     if (!venture) throw new Error("Venture not found");
 
-    const evidence = await retrieveEvidence(run.ventureId);
+    const evidence = await retrieveEvidence(run.ventureId, 24, run.question);
     const { system, user } = buildGroundedPrompt(run.question, evidence);
 
     const ai = deps?.ai ?? getAiProvider();
